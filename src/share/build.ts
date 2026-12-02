@@ -30,9 +30,12 @@ export async function fuseviewBinary(): Promise<string> {
 	// Renamed into place, so a build that fails or is killed never leaves a
 	// binary that the next start would take as built.
 	const temp = `${binary}.${process.pid}.tmp`;
+	// No VCS stamp: it asks git about the checkout, which fails when the
+	// checkout is not a repository or belongs to another user, and the binary
+	// is already named by its source.
 	const code = await attach(
 		"go",
-		["build", "-trimpath", "-o", temp, "./cmd/fuseview"],
+		["build", "-trimpath", "-buildvcs=false", "-o", temp, "./cmd/fuseview"],
 		{ cwd: FILTER_DIR },
 	).catch((err: unknown) => {
 		throw new Error(
