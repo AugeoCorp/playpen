@@ -192,6 +192,21 @@ test("an approved config that is gone is not started without a terminal", async 
 	);
 });
 
+test("an approval that cannot be read is not started without a terminal once its config is gone", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approve(dir, sandbox);
+	const record = join(trustDir(), `${sandbox}.json`);
+	await writeFile(record, "not json", "utf8");
+	await rm(join(dir, "playpen.config.js"));
+
+	const r = await loadTrustedConfig(dir, sandbox);
+	assert.equal(r.state, "changed");
+	assert.match(
+		r.error ?? "",
+		/the approved config is gone, and approval needs a terminal/,
+	);
+});
+
 test("a pin is scoped to its sandbox", async (t) => {
 	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
 	await approve(dir, sandbox);

@@ -60,13 +60,18 @@ function snapshotDir(sandbox: string): string {
 	return join(trustDir(), sandbox);
 }
 
-async function readRecord(sandbox: string): Promise<TrustRecord | null> {
+/** `"unusable"` when a record is there but cannot be read or parsed. */
+async function readRecord(
+	sandbox: string,
+): Promise<TrustRecord | "unusable" | undefined> {
 	try {
 		return trustRecord.parse(
 			JSON.parse(await readFile(recordPath(sandbox), "utf8")),
 		);
-	} catch {
-		return null;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? undefined
+			: "unusable";
 	}
 }
 
@@ -236,24 +241,30 @@ export async function loadTrustedConfig(
 
 	const record = await readRecord(sandbox);
 	if (name === null) {
-		if (record === null) return skipped("absent");
+		if (record === undefined) return skipped("absent");
+		// An unusable record still says something was approved, but not what.
+		const gone = record === "unusable" ? "config" : record.file;
 		if (!process.stdin.isTTY)
 			return skipped(
 				"changed",
-				`the approved ${record.file} is gone, and approval needs a terminal; run playpen start in one first`,
+				`the approved ${gone} is gone, and approval needs a terminal; run playpen start in one first`,
 			);
 		console.error("");
-		console.error(`${record.file} was approved for this sandbox and is gone.`);
+		console.error(`the ${gone} approved for this sandbox is gone.`);
 		console.error(
 			`  a process inside the sandbox can delete it; without it, none of its settings apply.`,
 		);
+		if (record !== "unusable") {
+			console.error("");
+			console.error(
+				await preview(sandbox, [{ rel: record.file }], record.files),
+			);
+		}
 		console.error("");
-		console.error(await preview(sandbox, [{ rel: record.file }], record.files));
-		console.error("");
-		if (!(await confirm(`  start without ${record.file}? [y/N] `)))
+		if (!(await confirm(`  start without the approved ${gone}? [y/N] `)))
 			return skipped(
 				"changed",
-				`the approved ${record.file} is gone and starting without it was declined; run playpen start again and approve it`,
+				`the approved ${gone} is gone and starting without it was declined; run playpen start again and approve it`,
 			);
 		await rm(recordPath(sandbox), { force: true });
 		await rm(snapshotDir(sandbox), { recursive: true, force: true });
@@ -270,8 +281,9 @@ export async function loadTrustedConfig(
 		);
 	}
 
-	const pinned = record?.file === name ? record.hash : null;
-	const state = decideTrust(pinned, graph.hash);
+	const approved =
+		record !== "unusable" && record?.file === name ? record : undefined;
+	const state = decideTrust(approved?.hash ?? null, graph.hash);
 
 	if (state !== "trusted") {
 		if (!process.stdin.isTTY) {
@@ -310,13 +322,7 @@ export async function loadTrustedConfig(
 			`  ${count === 1 ? "1 file" : `${count} files`} will be executed:`,
 		);
 		console.error("");
-		console.error(
-			await preview(
-				sandbox,
-				graph.files,
-				pinned === null ? undefined : record?.files,
-			),
-		);
+		console.error(await preview(sandbox, graph.files, approved?.files));
 		console.error("");
 
 		const ok = await confirm(`  execute ${name} on the host? [y/N] `);

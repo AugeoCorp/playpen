@@ -903,7 +903,7 @@ test("approving the removal of an approved config forgets the approval and start
 	t.mock.method(console, "error", () => {});
 	await run();
 	asked.length = 0;
-	withTerminal(t, false);
+	process.stdin.isTTY = false;
 	await run();
 	assert.deepEqual(asked, []);
 });
