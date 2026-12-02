@@ -202,9 +202,12 @@ function checksumFor(file: string, sums: string): string | undefined {
 async function build(binary: string, unavailable: string): Promise<void> {
 	console.error(`building the masking view from ${FILTER_DIR}`);
 	const temp = `${binary}.${process.pid}.tmp`;
+	// No VCS stamp: it asks git about the checkout, which fails when the
+	// checkout is not a repository or belongs to another user, and the binary
+	// is already named by its source.
 	const code = await attach(
 		"go",
-		["build", "-trimpath", "-o", temp, "./cmd/fuseview"],
+		["build", "-trimpath", "-buildvcs=false", "-o", temp, "./cmd/fuseview"],
 		{ cwd: FILTER_DIR },
 	).catch((err: unknown) => {
 		throw new Error(
