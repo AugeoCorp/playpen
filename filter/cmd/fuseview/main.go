@@ -7,8 +7,10 @@
 // Each masked path is relative to the project and names a file or directory
 // there, present or not. Once the view is mounted, fuseview writes "ready"
 // and a newline to stdout. On SIGTERM, SIGINT or SIGHUP it unmounts and
-// exits 0. While anything still holds a file in the view, the unmount is
-// lazy: the mountpoint is freed at once, and those files fail from then on.
+// exits 0. If that unmount fails, as it does while anything still holds a
+// file in the view, it falls back to a lazy one through fusermount3: the
+// mountpoint is freed at once, and what is still open there fails from then
+// on.
 //
 // A usage error exits 2. Any other failure, including the view being
 // unmounted by anyone else, writes one line to stderr and exits 1. Nothing
@@ -53,7 +55,9 @@ func run(project, mountpoint string, masked []string) error {
 	select {
 	case <-stop:
 		if server.Unmount() != nil {
-			return exec.Command("fusermount3", "-u", "-z", mountpoint).Run()
+			lazy := exec.Command("fusermount3", "-u", "-z", mountpoint)
+			lazy.Stderr = os.Stderr
+			return lazy.Run()
 		}
 		<-served
 		return nil
