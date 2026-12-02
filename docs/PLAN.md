@@ -1,6 +1,6 @@
 # Plan
 
-Updated 2026-10-21. Design and reasoning are in `spec.md`; constraints that must
+Updated 2026-12-02. Design and reasoning are in `spec.md`; constraints that must
 not be inverted are in `AGENTS.md`. The network fence's mechanism is in
 `docs/NETWORK.md`. Update this when status changes.
 
@@ -17,6 +17,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
+| masks the guest cannot read: FUSE view in `filter/`                | view built, not wired  |
 
 ## Known problems
 
@@ -223,6 +224,36 @@ In progress on this branch, by another agent: `playpen list` gains a `NET`
 column and `playpen doctor` checks for `bwrap` and `socat`. Lands with this
 branch.
 
+### 7. Masks the guest cannot read
+
+Today a mask is a guest-side bind over the 9p share, which the guest's root can
+lift. The replacement serves Lima's 9p share from a FUSE view of the project,
+mounted on the host as the user, in which every masked path is an empty,
+read-only placeholder whatever the host does to the file behind it. The view
+stays live and read-write, and `.env` stays a normal file on the host.
+
+- [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
+      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It resolves
+      every host path with `openat2` beneath the project and through no symlink,
+      keys nodes by the path the guest walked, refuses any file that has stood
+      at a masked entry under any other name, rechecks open files on every read
+      and write, and answers statfs for placeholders (zeros crash qemu's 9p
+      server). Host-side `go test` mounts it; nothing VM-side yet.
+- [ ] `start` mounts the view and shares it instead of the project, and stops it
+      with the VM. The interface is in `filter/cmd/fuseview/main.go`.
+- [ ] README: Requirements gains fuse3, and `masked` describes the view.
+
+Known limits of the view, accepted for now:
+
+- A file is recorded only once the view has seen it at a masked entry, and it
+  looks on every guest operation. A file the host creates at a masked entry and
+  moves elsewhere before the guest does anything is not refused there.
+- Only the entry itself is recorded, not files under a masked directory: a file
+  the host moves out of `secrets/` is readable at its new name.
+- A placeholder's type is the host entry's when the view mounts.
+- Temporary files the host writes under other names, such as `sed -i`'s, are
+  readable while they exist.
+
 ## Tests
 
 ```
@@ -232,3 +263,13 @@ npm test
 
 Inside a sandbox, compile out first:
 `npx tsc --noEmit false --rewriteRelativeImportExtensions --outDir <dir>`.
+
+The masking view, from `filter/`:
+
+```
+go vet ./...
+go test ./...
+```
+
+The view's tests mount FUSE and skip, saying why, without `fusermount3` or a
+`/dev/fuse` the user can open.
