@@ -82,7 +82,8 @@ function guard(hash: string, name: string, body: string): string {
  * other a directory, including one absent from the host: the guest cannot tell
  * a file-to-be from a directory-to-be. Files are stored apart from
  * directories, so an entry that changes kind never meets a store of the other
- * kind.
+ * kind, and each file under one flat name, so masking `a` and later `a/b` (or
+ * the reverse) never needs a file store to also be a directory.
  */
 export function maskScript(mount: string, masks: readonly string[]): string {
 	const quoted = masks.map((m) => `'${m.replace(/'/g, `'\\''`)}'`).join(" ");
@@ -95,8 +96,9 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 		`for rel in ${quoted}; do`,
 		'  target="$MOUNT/$rel"',
 		'  if [ -f "$target" ] && [ ! -L "$target" ]; then',
-		'    store="/var/lib/playpen/mask-files/$rel"',
-		'    mkdir -p "$(dirname "$store")"',
+		// "%" is escaped before "/", so two entries never get the same name.
+		`    store="/var/lib/playpen/mask-files/$(printf '%s' "$rel" | sed 's/%/%25/g; s|/|%2F|g')"`,
+		"    mkdir -p /var/lib/playpen/mask-files",
 		'    touch "$store"',
 		'    chown "$owner" "$store"',
 		'    mountpoint -q "$target" || mount --bind "$store" "$target"',
