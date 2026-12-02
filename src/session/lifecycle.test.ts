@@ -441,7 +441,7 @@ test("a stopped sandbox whose template changed in more than its share is offered
 	]);
 });
 
-test("a running sandbox whose project gains its first mask keeps sharing the project until it restarts", async (t) => {
+test("a running sandbox whose project gains its first mask keeps sharing the project itself until it restarts, with no rebuild offered", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await stoppedSharing(sb, { location: sb.cwd });
 	status = "Running";

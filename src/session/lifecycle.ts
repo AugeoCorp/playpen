@@ -265,7 +265,6 @@ function mountsFor(
 	])}`;
 }
 
-/** The project's entry in the clone's `mounts`. */
 function projectShare(sb: Sandbox, viewed: boolean) {
 	return { ...projectMount(sb, viewed), writable: true };
 }
@@ -278,13 +277,12 @@ function projectShare(sb: Sandbox, viewed: boolean) {
  */
 function entryPattern(entry: Record<string, unknown>): RegExp {
 	const fields = Object.entries(entry).map(
-		([key, value]) => `${jsonLiteral(key)}\\s*:\\s*${jsonLiteral(value)}`,
+		([key, value]) => `${jsonPattern(key)}\\s*:\\s*${jsonPattern(value)}`,
 	);
 	return new RegExp(`\\{\\s*${fields.join("\\s*,\\s*")}\\s*\\}`, "g");
 }
 
-/** `value` as JSON, escaped to match itself in a regex. */
-function jsonLiteral(value: unknown): string {
+function jsonPattern(value: unknown): string {
 	return JSON.stringify(value).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
