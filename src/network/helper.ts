@@ -121,9 +121,8 @@ async function reloadPolicy(sandbox: string): Promise<Policy> {
  * Waits for the VM to go away, keeping the gatekeeper's policy in step with
  * the file `playpen start` writes -- which is how a sandbox that is already up
  * picks up a tightened allow list -- and checking on the masking view, if the
- * sandbox has one. `stamp` is the file the current policy
- * came from; `swap` is told the new stamp with the policy so it can report
- * what is now applied.
+ * sandbox has one. `stamp` is the file the current policy came from; `swap`
+ * is told the new stamp with the policy so it can report what is now applied.
  */
 async function serveWhileRunning(
 	sandbox: string,
