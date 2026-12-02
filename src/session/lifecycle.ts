@@ -1,7 +1,6 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaults, limaHome, templatesDir } from "../config.ts";
-import { writeAtomic } from "../fs.ts";
 import { ensureBase, findBase } from "../image/bake.ts";
 import { baseImage } from "../image/base.ts";
 import {
@@ -53,18 +52,25 @@ function templatePath(sb: Sandbox): string {
 	return join(templatesDir(), `${sb.sandbox}.yaml`);
 }
 
-function renderFor(sb: Sandbox, masks: readonly string[]) {
-	return render(baseImage, { ...defaults, mount: projectMount(sb, masks) });
+function renderFor(
+	sb: Sandbox,
+	viewed: boolean,
+): { yaml: string; hash: string } {
+	const rendered = render(baseImage, {
+		...defaults,
+		mount: projectMount(sb, viewed),
+	});
+	return { yaml: `${serialize(rendered)}\n`, hash: rendered.contentHash };
 }
 
 /**
  * With masks, Lima shares the project's masking view, shown at the project's
- * own path, so the guest never reads a masked path. Fixed when the clone is
- * made: a sandbox that gains its first mask or loses its last differs from
- * its template, and `start` offers the rebuild.
+ * own path, so the guest never reads a masked path. A sandbox that gains its
+ * first mask or loses its last has this moved in its lima.yaml, by
+ * `moveProjectShare`, rather than being rebuilt.
  */
-function projectMount(sb: Sandbox, masks: readonly string[]): ProjectMount {
-	if (masks.length === 0) return { location: sb.cwd };
+function projectMount(sb: Sandbox, viewed: boolean): ProjectMount {
+	if (!viewed) return { location: sb.cwd };
 	return { location: viewPaths(sb.sandbox).mount, mountPoint: sb.cwd };
 }
 
@@ -212,10 +218,8 @@ interface Template {
 /** Loads the project config, so it is read once per command and reused. */
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
-	const rendered = renderFor(sb, masked);
 	return {
-		yaml: `${serialize(rendered)}\n`,
-		hash: rendered.contentHash,
+		...renderFor(sb, masked.length > 0),
 		memory,
 		masks: masked,
 		mounts,
@@ -250,7 +254,7 @@ function mountsFor(
 ): string {
 	// JSON is valid YAML in either style, and quotes the paths correctly.
 	return `"mounts": ${JSON.stringify([
-		{ ...projectMount(sb, masks), writable: true },
+		projectShare(sb, masks.length > 0),
 		{
 			location: history.hostDir(sb.sandbox),
 			mountPoint: history.GUEST_MOUNT_POINT,
@@ -259,6 +263,29 @@ function mountsFor(
 		},
 		...readOnly.map((location) => ({ location, writable: false })),
 	])}`;
+}
+
+/** The project's entry in the clone's `mounts`. */
+function projectShare(sb: Sandbox, viewed: boolean) {
+	return { ...projectMount(sb, viewed), writable: true };
+}
+
+/**
+ * The entry as Lima holds it, in whichever spacing: `mountsFor` writes compact
+ * JSON, and `limactl edit` re-emits it with a space after each colon and
+ * comma. Whitespace is allowed only between tokens, so a path is matched
+ * exactly.
+ */
+function entryPattern(entry: Record<string, unknown>): RegExp {
+	const fields = Object.entries(entry).map(
+		([key, value]) => `${jsonLiteral(key)}\\s*:\\s*${jsonLiteral(value)}`,
+	);
+	return new RegExp(`\\{\\s*${fields.join("\\s*,\\s*")}\\s*\\}`, "g");
+}
+
+/** `value` as JSON, escaped to match itself in a regex. */
+function jsonLiteral(value: unknown): string {
+	return JSON.stringify(value).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
 /**
@@ -275,18 +302,44 @@ async function giveCloneItsMounts(
 	masks: readonly string[],
 	readOnly: readonly string[],
 ): Promise<void> {
-	const path = join(limaHome(), sb.instance, "lima.yaml");
-	const yaml = await readFile(path, "utf8");
-	const found = yaml.match(NO_MOUNTS)?.length ?? 0;
-	if (found !== 1) {
+	await lima.rewriteConfig(
+		sb.instance,
+		NO_MOUNTS,
+		mountsFor(sb, masks, readOnly),
+		"empty `mounts` to fill in",
+	);
+}
+
+/**
+ * Where Lima shares the project from is the one thing a mask changes about a
+ * sandbox's template, and Lima reads it from lima.yaml only at boot. So a
+ * stopped sandbox has it moved there, keeping its disk, and a running one keeps
+ * what it booted with until a restart, which `warnMasksNotInView` asks for.
+ * Refuses the start when the move fails, so a masked sandbox never boots
+ * sharing the project directly.
+ */
+async function moveProjectShare(
+	sb: Sandbox,
+	instance: lima.Instance,
+	masks: readonly string[],
+): Promise<void> {
+	const viewed = masks.length > 0;
+	if ((await sharesView(sb)) === viewed || lima.isRunning(instance)) return;
+	const where = viewed ? "through its masking view" : "directly";
+	try {
+		await lima.rewriteConfig(
+			sb.instance,
+			entryPattern(projectShare(sb, !viewed)),
+			JSON.stringify(projectShare(sb, viewed)),
+			"project share to move",
+		);
+	} catch (err) {
 		throw new Error(
-			`cloned ${path} has ${found} empty \`mounts\` to fill in, expected 1`,
+			`could not share the project ${where}, so the sandbox was not started: ${err instanceof Error ? err.message : String(err)}\n` +
+				`  rebuild it: playpen remove --yes && playpen start`,
 		);
 	}
-	await writeAtomic(
-		path,
-		yaml.replace(NO_MOUNTS, () => mountsFor(sb, masks, readOnly)),
-	);
+	console.error(`the sandbox now shares the project ${where}`);
 }
 
 const GIB = 2 ** 30;
@@ -331,9 +384,9 @@ async function applyMasks(
 }
 
 /**
- * The view's masks are fixed while it runs, and a sandbox whose rebuild was
- * declined still shares the project itself, so in both cases the guest can
- * read a path the config now masks until the user acts.
+ * The view's masks are fixed while it runs, and a running sandbox keeps the
+ * share it booted with, so in both cases the guest can read a path the config
+ * now masks until it restarts.
  */
 async function warnMasksNotInView(
 	sb: Sandbox,
@@ -345,7 +398,7 @@ async function warnMasksNotInView(
 			`warning: this sandbox shares the project directly, so the guest can read its masked paths`,
 		);
 		console.error(
-			`  rebuild it to share them masked: playpen remove --yes && playpen start`,
+			`  restart it to share them masked: playpen stop && playpen start`,
 		);
 		return;
 	}
@@ -373,6 +426,8 @@ async function changedTemplate(
 		return null;
 	}
 	if (current.yaml === previous) return null;
+	// Moved in place instead, by `moveProjectShare`.
+	if (renderFor(sb, current.masks.length === 0).yaml === previous) return null;
 	return `the image or ${CONFIG_FILE} changed since this sandbox was created.`;
 }
 
@@ -576,6 +631,7 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 			}
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(existing, template.memory);
+			await moveProjectShare(sb, existing, template.masks);
 			await warnMasksNotInView(sb, existing, template.masks);
 			// In every other state, including a sandbox that is already up: a
 			// stopped VM is started, one that survived its helper gets another

@@ -108,10 +108,11 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   other name, or moves out of a masked path, is shared like the rest of the
   project. `docs/PLAN.md` (section 7) lists the narrow cases the view does not
   catch.
-- Whether a sandbox shares a view is fixed when it is made, so a project that
-  gains its first mask or loses its last is offered a rebuild, as is every
-  sandbox masked before the view existed, once. A different set of masked paths
-  takes effect when the VM next boots: `playpen stop && playpen start`.
+- A sandbox's project share moves onto the view when its project gains its first
+  mask, and off it when it loses its last, at the VM's next boot and with no
+  rebuild: `playpen stop && playpen start` for one that is running. Until then
+  the guest can still read the newly masked paths, and `start` says so. A
+  different set of masked paths also takes effect at the next boot.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

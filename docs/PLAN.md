@@ -136,9 +136,11 @@ One base for now. `playpen.config.ts` does not choose an image.
 A clone inherits the base's instance config, which is Lima's _resolved_ yaml:
 `base:` consumed, `images:` filled in. Lima rejects a config that still has
 `base:`, so playpen's rendered template cannot replace it -- `start` rewrites
-only the empty `mounts` key the base leaves behind. Not `limactl edit --set`
-either: lima builds yq with env operations disabled, so the cwd cannot be passed
-as `strenv()`, and interpolating it is injectable. `guard()` markers are baked
+only the empty `mounts` key the base leaves behind, and later, on a stopped
+sandbox, the project's entry in it (section 7). Not `limactl edit --set` either:
+lima builds yq with env operations disabled, so the cwd cannot be passed as
+`strenv()`, and interpolating it is injectable. Nor its `--mount` flags, which
+put every directory at its own path in the guest. `guard()` markers are baked
 in, so provisioning stays skipped.
 
 Masks therefore cannot be a provision entry -- nothing can add one to a clone.
@@ -253,6 +255,15 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       built from `filter/` on first use, with the `go` on PATH, into
       `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
       the project directly, as before.
+- [x] Gaining the first mask or losing the last moves the project share in a
+      stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
+      of the template a mask changes. It is the same edit that fills in a
+      clone's `mounts`, `lima.rewriteConfig`: the one entry playpen wrote,
+      matched exactly and replaced atomically, on playpen's own instances only.
+      A running sandbox is told to restart, and is warned meanwhile if the guest
+      can read its masked paths; a move that fails refuses the start, so a
+      masked sandbox never boots sharing the project directly. Whether the view
+      runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

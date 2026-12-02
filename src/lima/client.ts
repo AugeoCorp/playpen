@@ -1,4 +1,7 @@
-import { exists } from "../fs.ts";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { limaHome } from "../config.ts";
+import { exists, writeAtomic } from "../fs.ts";
 import { fencePaths } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
 import {
@@ -110,6 +113,34 @@ export async function setMemory(name: string, gib: number): Promise<void> {
 	mustSucceed(
 		"limactl edit",
 		await capture(LIMACTL, ["edit", "--tty=false", `--memory=${gib}`, name]),
+	);
+}
+
+/**
+ * Replaces the one match of `pattern`, a global regex so every match is
+ * counted, in a stopped instance's lima.yaml, which
+ * Lima reads when it boots. `limactl edit` cannot express playpen's mounts: its
+ * mount flags put every directory at its own path in the guest, and `--set`
+ * would need the paths interpolated into a yq expression, since Lima's yq has
+ * env operations disabled. Replaced whole, so a reader holding the file never
+ * sees it half-written.
+ */
+export async function rewriteConfig(
+	name: string,
+	pattern: RegExp,
+	replacement: string,
+	what: string,
+): Promise<void> {
+	assertOurs("edit", name);
+	const path = join(limaHome(), name, "lima.yaml");
+	const yaml = await readFile(path, "utf8");
+	const found = yaml.match(pattern)?.length ?? 0;
+	if (found !== 1) {
+		throw new Error(`${path} has ${found} ${what}, expected 1`);
+	}
+	await writeAtomic(
+		path,
+		yaml.replace(pattern, () => replacement),
 	);
 }
 
