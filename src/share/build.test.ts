@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	fuseviewBinary,
 	fuseviewName,
-	hasRelease,
+	releaseUnavailable,
 	sourceHash,
 } from "./build.ts";
 
@@ -33,15 +33,15 @@ echo built > "$2"
 `;
 
 /**
- * A fetch that serves `released` by URL and answers 404 for anything else, and
- * records what was asked for, so no test reaches GitHub.
+ * A fetch that serves `released` by URL, a body or a bare status, answers 404
+ * for anything else, and records what was asked for, so no test reaches GitHub.
  */
-function fakeFetch(released: Record<string, string>, asked: string[]) {
+function fakeFetch(released: Record<string, string | number>, asked: string[]) {
 	return async (url: string | URL | Request): Promise<Response> => {
 		asked.push(String(url));
-		const body = released[String(url)];
-		return body === undefined
-			? new Response("Not Found", { status: 404 })
+		const body = released[String(url)] ?? 404;
+		return typeof body === "number"
+			? new Response(null, { status: body })
 			: new Response(body);
 	};
 }
@@ -54,7 +54,7 @@ function onHost(platform: NodeJS.Platform, arch: NodeJS.Architecture): void {
 describe("build", () => {
 	let root: string;
 	let builds: string;
-	let released: Record<string, string>;
+	let released: Record<string, string | number>;
 	let asked: string[];
 	const saved = {
 		path: process.env.PATH,
@@ -144,6 +144,7 @@ describe("build", () => {
 			beforeEach(async () => {
 				release = `https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}`;
 				released[`${release}/fuseview-linux-amd64`] = "released\n";
+				// sha256("released\n")
 				released[`${release}/SHA256SUMS`] =
 					"fdc935e6a3f33abdcfb4f5d7a335d408b2b988e7a5f8411d9f73349d1fab39be  fuseview-linux-amd64\n";
 			});
@@ -172,6 +173,31 @@ describe("build", () => {
 				});
 			});
 
+			describe("whose binary is missing", () => {
+				beforeEach(() => {
+					delete released[`${release}/fuseview-linux-amd64`];
+				});
+
+				it("rejects, rather than building", async () => {
+					await assert.rejects(fuseviewBinary(), {
+						message: `SHA256SUMS lists fuseview-linux-amd64, but ${release}/fuseview-linux-amd64 answered HTTP 404`,
+					});
+				});
+			});
+
+			describe("when GitHub fails while serving it", () => {
+				beforeEach(() => {
+					released[`${release}/fuseview-linux-amd64`] = 503;
+				});
+
+				it("builds instead", async () => {
+					assert.equal(
+						await readFile(await fuseviewBinary(), "utf8"),
+						"built\n",
+					);
+				});
+			});
+
 			describe("whose checksum does not match", () => {
 				beforeEach(() => {
 					released[`${release}/fuseview-linux-amd64`] = "tampered\n";
@@ -179,6 +205,7 @@ describe("build", () => {
 
 				it("refuses it, naming the mismatch", async () => {
 					await assert.rejects(fuseviewBinary(), {
+						// sha256("tampered\n"), then sha256("released\n")
 						message: `refusing ${release}/fuseview-linux-amd64: its SHA-256 is 92e78d0b032962f47792a9fa95fd981ef63e1e3ef074d536d6304c75eddbe29f, but SHA256SUMS says fdc935e6a3f33abdcfb4f5d7a335d408b2b988e7a5f8411d9f73349d1fab39be`,
 					});
 				});
@@ -202,16 +229,48 @@ describe("build", () => {
 				});
 			});
 
-			it("rejects, saying what failed", async () => {
-				await assert.rejects(fuseviewBinary(), {
-					message: `cannot download https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com`,
-				});
+			it("says what failed", async () => {
+				const errors = mock.method(console, "error", () => {});
+				await fuseviewBinary();
+				assert.equal(
+					errors.mock.calls[0]?.arguments[0],
+					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com; building the masking view instead`,
+				);
+			});
+
+			it("builds instead", async () => {
+				await fuseviewBinary();
+				assert.equal(await buildCount(), 1);
 			});
 		});
 
-		describe("on a host other than linux/amd64", () => {
+		describe("when GitHub answers with a server error", () => {
+			beforeEach(async () => {
+				released[
+					`https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS`
+				] = 500;
+			});
+
+			it("builds instead", async () => {
+				await fuseviewBinary();
+				assert.equal(await buildCount(), 1);
+			});
+		});
+
+		describe("on linux, not amd64", () => {
 			beforeEach(() => {
 				onHost("linux", "arm64");
+			});
+
+			it("builds without asking GitHub", async () => {
+				await fuseviewBinary();
+				assert.deepEqual([asked, await buildCount()], [[], 1]);
+			});
+		});
+
+		describe("on amd64, not linux", () => {
+			beforeEach(() => {
+				onHost("darwin", "x64");
 			});
 
 			it("builds without asking GitHub", async () => {
@@ -259,16 +318,15 @@ describe("build", () => {
 				process.env.PATH = "/nonexistent";
 			});
 
-			it("rejects, naming both ways to get the view", async () => {
+			it("rejects, with why each way to get the view failed", async () => {
 				await assert.rejects(fuseviewBinary(), {
-					message:
-						"cannot build the masking view: masked projects need the fuseview release for this source, published for linux/amd64, or `go` 1.21 or newer on PATH",
+					message: `cannot get the masking view: https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS answered HTTP 404, and \`go\` cannot run (spawn go ENOENT). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 				});
 			});
 		});
 	});
 
-	describe("hasRelease()", () => {
+	describe("releaseUnavailable()", () => {
 		let name: string;
 
 		beforeEach(async () => {
@@ -278,12 +336,15 @@ describe("build", () => {
 			] = "";
 		});
 
-		it("is true when the source has a release", async () => {
-			assert.equal(await hasRelease(name), true);
+		it("is undefined when the source has a release", async () => {
+			assert.equal(await releaseUnavailable(name), undefined);
 		});
 
-		it("is false when it has none", async () => {
-			assert.equal(await hasRelease("fuseview-0123abcd"), false);
+		it("names the URL that has none", async () => {
+			assert.equal(
+				await releaseUnavailable("fuseview-0123abcd"),
+				"https://github.com/AugeoCorp/playpen/releases/download/fuseview-0123abcd/SHA256SUMS answered HTTP 404",
+			);
 		});
 
 		describe("on a host other than linux/amd64", () => {
@@ -291,8 +352,11 @@ describe("build", () => {
 				onHost("darwin", "arm64");
 			});
 
-			it("is false without asking GitHub", async () => {
-				assert.deepEqual([await hasRelease(name), asked], [false, []]);
+			it("names the platform, without asking GitHub", async () => {
+				assert.deepEqual(
+					[await releaseUnavailable(name), asked],
+					["no fuseview release is published for darwin/arm64", []],
+				);
 			});
 		});
 	});
@@ -326,6 +390,12 @@ describe("build", () => {
 		it("changes when a file is added", async () => {
 			await writeFile(join(source, "go.sum"), "");
 			assert.notEqual(await sourceHash(source), before);
+		});
+
+		it("ignores files the Go build does not read", async () => {
+			await writeFile(join(source, "cmd", "fuseview"), "a stray build");
+			await writeFile(join(source, ".DS_Store"), "");
+			assert.equal(await sourceHash(source), before);
 		});
 	});
 });

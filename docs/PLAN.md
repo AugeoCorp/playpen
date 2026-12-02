@@ -259,16 +259,20 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       guest until `playpen stop`.
 - [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
       host needs no Go. `.github/workflows/fuseview.yml` runs on a push to
-      `main` that touches `filter/`, names the release `fuseview-<source hash>`
-      with the same `fuseviewName()` playpen uses, and skips a hash already
-      released. It publishes a static `fuseview-linux-amd64` (`CGO_ENABLED=0`,
+      `main` that touches `filter/` or `src/share/build.ts`, names the release
+      `fuseview-<source hash>` with the same `fuseviewName()` playpen uses, and
+      skips a hash already released. The hash covers only the build's inputs,
+      `*.go`, `go.mod` and `go.sum`, and `.gitattributes` keeps `filter/` out of
+      line-ending conversion, so every clone of a commit names the same release.
+      It publishes a static `fuseview-linux-amd64` (`CGO_ENABLED=0`,
       `-trimpath -buildvcs=false -ldflags="-s -w"`) and its `SHA256SUMS`.
-      playpen downloads it when the hash has a release, refuses it on a checksum
-      mismatch, and builds with the `go` on PATH only when there is no release
-      (a 404) or the host is not linux/amd64; any other failure to download is
-      an error that names the URL. `doctor` says which of the three a masked
-      start will use. We trust GitHub Actions on this repo: the checksum catches
-      a corrupted download, not a compromised GitHub.
+      Integrity failures stop the start: a checksum mismatch, or a `SHA256SUMS`
+      that lacks the binary or lists one that is missing. Availability failures,
+      no release for this host or source, GitHub unreachable or answering an
+      error, say why on stderr and build with the `go` on PATH. `doctor` says
+      which of the three a masked start will use. We trust this repo's releases,
+      which means Actions and anyone with write access: the checksum catches a
+      corrupted download, not a compromised repo.
 - [ ] A linux/arm64 release.
 
 Outside the contract, known limits of the view accepted for now:

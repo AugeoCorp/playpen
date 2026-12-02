@@ -1,16 +1,9 @@
 import { createHash } from "node:crypto";
-import {
-	mkdir,
-	readdir,
-	readFile,
-	rename,
-	unlink,
-	writeFile,
-} from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
-import { exists } from "../fs.ts";
+import { exists, writeAtomic } from "../fs.ts";
 import { attach } from "../sh.ts";
 
 /** The Go module the view is built from, in this checkout of playpen. */
@@ -25,10 +18,28 @@ const BUILT = /^fuseview-[0-9a-f]+$/;
  */
 const RELEASES = "https://github.com/AugeoCorp/playpen/releases/download";
 
-/** The only platform the workflow builds for. */
-const RELEASE_ASSET = "fuseview-linux-amd64";
+const RELEASED_PLATFORM = {
+	platform: "linux",
+	arch: "x64",
+	asset: "fuseview-linux-amd64",
+} as const;
 
 const CHECKSUMS = "SHA256SUMS";
+
+/**
+ * A release that could not be had: none for this host, none for this source,
+ * or GitHub not answering. The view is built instead. Anything that casts
+ * doubt on a release's bytes is a plain `Error`, and stops the start.
+ */
+class Unavailable extends Error {
+	readonly notFound: boolean;
+
+	constructor(message: string, notFound = false) {
+		super(message);
+		this.name = "Unavailable";
+		this.notFound = notFound;
+	}
+}
 
 /**
  * The `fuseview` for this checkout's `filter/`: the one already in the data
@@ -43,16 +54,13 @@ export async function fuseviewBinary(): Promise<string> {
 	if (await exists(binary)) return binary;
 
 	await mkdir(binDir(), { recursive: true });
-	// Renamed into place, so a download or build that fails or is killed never
-	// leaves a binary that the next start would take as ready.
-	const temp = `${binary}.${process.pid}.tmp`;
 	try {
-		if (!(await download(name, temp))) await build(temp);
+		await download(name, binary);
 	} catch (err) {
-		await unlink(temp).catch(() => {});
-		throw err;
+		if (!(err instanceof Unavailable)) throw err;
+		console.error(`${err.message}; building the masking view instead`);
+		await build(binary, err.message);
 	}
-	await rename(temp, binary);
 	await removeOlderBuilds(name);
 	return binary;
 }
@@ -69,23 +77,29 @@ export function fuseviewPath(name: string): string {
 	return join(binDir(), name);
 }
 
-/**
- * Whether a release can be downloaded for `name` on this host. Rejects, saying
- * why, when GitHub cannot be reached.
- */
-export async function hasRelease(name: string): Promise<boolean> {
-	if (!onReleasePlatform()) return false;
-	return (await get(`${RELEASES}/${name}/${CHECKSUMS}`)) !== undefined;
+/** Why `name` has no release to download on this host, or undefined if it has. */
+export async function releaseUnavailable(
+	name: string,
+): Promise<string | undefined> {
+	try {
+		await get(`${releaseUrl(name)}/${CHECKSUMS}`);
+		return undefined;
+	} catch (err) {
+		if (err instanceof Unavailable) return err.message;
+		throw err;
+	}
 }
 
 /**
- * Every file under `dir`, by path and contents, so any change to the source,
- * `go.mod` and `go.sum` included, names a new binary.
+ * The Go build's inputs under `dir`, by path and contents: every `.go` file,
+ * `go.mod` and `go.sum`. Anything else, a stray binary or an editor's file,
+ * leaves it alone, so a checkout with one still finds the release CI named
+ * with this hash.
  */
 export async function sourceHash(dir: string): Promise<string> {
 	const entries = await readdir(dir, { recursive: true, withFileTypes: true });
 	const files = entries
-		.filter((entry) => entry.isFile())
+		.filter((entry) => entry.isFile() && isBuildInput(entry.name))
 		.map((entry) => relative(dir, join(entry.parentPath, entry.name)))
 		.sort();
 	const sources = await Promise.all(
@@ -101,57 +115,74 @@ export async function sourceHash(dir: string): Promise<string> {
 	return hash.digest("hex").slice(0, 16);
 }
 
+function isBuildInput(name: string): boolean {
+	return name.endsWith(".go") || name === "go.mod" || name === "go.sum";
+}
+
 function binDir(): string {
 	return join(shareDir(), "bin");
 }
 
-function onReleasePlatform(): boolean {
-	return process.platform === "linux" && process.arch === "x64";
+function releaseUrl(name: string): string {
+	const { platform, arch } = process;
+	if (
+		platform !== RELEASED_PLATFORM.platform ||
+		arch !== RELEASED_PLATFORM.arch
+	) {
+		throw new Unavailable(
+			`no fuseview release is published for ${platform}/${arch}`,
+		);
+	}
+	return `${RELEASES}/${name}`;
 }
 
 /**
- * Writes the release's binary to `temp` once its checksum matches the release's
- * `SHA256SUMS`. False when there is no release for this host to download.
+ * Writes the release's binary to `binary` once its checksum matches the
+ * release's `SHA256SUMS`.
  */
-async function download(name: string, temp: string): Promise<boolean> {
-	if (!onReleasePlatform()) return false;
-	const release = `${RELEASES}/${name}`;
+async function download(name: string, binary: string): Promise<void> {
+	const release = releaseUrl(name);
 	const sums = await get(`${release}/${CHECKSUMS}`);
-	if (sums === undefined) return false;
-
-	const expected = checksumFor(RELEASE_ASSET, sums.toString("utf8"));
+	const expected = checksumFor(RELEASED_PLATFORM.asset, sums.toString("utf8"));
 	if (expected === undefined) {
-		throw new Error(`${release}/${CHECKSUMS} lists no ${RELEASE_ASSET}`);
+		throw new Error(
+			`${release}/${CHECKSUMS} lists no ${RELEASED_PLATFORM.asset}`,
+		);
 	}
 	console.error(`downloading the masking view from ${release}`);
-	const url = `${release}/${RELEASE_ASSET}`;
-	const binary = await get(url);
-	if (binary === undefined) {
-		throw new Error(`cannot download ${url}: not found`);
-	}
-	const actual = createHash("sha256").update(binary).digest("hex");
+	const url = `${release}/${RELEASED_PLATFORM.asset}`;
+	const content = await get(url).catch((err: unknown) => {
+		if (err instanceof Unavailable && err.notFound) {
+			throw new Error(
+				`${CHECKSUMS} lists ${RELEASED_PLATFORM.asset}, but ${err.message}`,
+			);
+		}
+		throw err;
+	});
+	const actual = createHash("sha256").update(content).digest("hex");
 	if (actual !== expected) {
 		throw new Error(
 			`refusing ${url}: its SHA-256 is ${actual}, but ${CHECKSUMS} says ${expected}`,
 		);
 	}
-	await writeFile(temp, binary, { mode: 0o755 });
-	return true;
+	await writeAtomic(binary, content, 0o755);
 }
 
-/** The body, or undefined for a 404; anything else is an error naming the URL. */
-async function get(url: string): Promise<Buffer | undefined> {
+/** The body; any failure to get one is `Unavailable`, naming the URL. */
+async function get(url: string): Promise<Buffer> {
 	let response: Response;
 	try {
 		response = await fetch(url);
 	} catch (err) {
 		// fetch rejects with a bare "fetch failed"; the cause says what did.
 		const reason = err instanceof Error ? (err.cause ?? err.message) : err;
-		throw new Error(`cannot download ${url}: ${reason}`);
+		throw new Unavailable(`cannot reach ${url}: ${reason}`);
 	}
-	if (response.status === 404) return undefined;
 	if (!response.ok) {
-		throw new Error(`cannot download ${url}: HTTP ${response.status}`);
+		throw new Unavailable(
+			`${url} answered HTTP ${response.status}`,
+			response.status === 404,
+		);
 	}
 	return Buffer.from(await response.arrayBuffer());
 }
@@ -164,20 +195,27 @@ function checksumFor(file: string, sums: string): string | undefined {
 		.find((match) => match?.[2] === file)?.[1];
 }
 
-async function build(temp: string): Promise<void> {
+/**
+ * Renamed into place, so a build that fails or is killed never leaves a binary
+ * that the next start would take as built.
+ */
+async function build(binary: string, unavailable: string): Promise<void> {
 	console.error(`building the masking view from ${FILTER_DIR}`);
+	const temp = `${binary}.${process.pid}.tmp`;
 	const code = await attach(
 		"go",
 		["build", "-trimpath", "-o", temp, "./cmd/fuseview"],
 		{ cwd: FILTER_DIR },
-	).catch(() => {
+	).catch((err: unknown) => {
 		throw new Error(
-			"cannot build the masking view: masked projects need the fuseview release for this source, published for linux/amd64, or `go` 1.21 or newer on PATH",
+			`cannot get the masking view: ${unavailable}, and \`go\` cannot run (${err instanceof Error ? err.message : err}). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 		);
 	});
 	if (code !== 0) {
+		await unlink(temp).catch(() => {});
 		throw new Error(`cannot build the masking view: go build exited ${code}`);
 	}
+	await rename(temp, binary);
 }
 
 /**

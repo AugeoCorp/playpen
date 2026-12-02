@@ -6,26 +6,37 @@ on:
       - main
     paths:
       - "filter/**"
+      # Defines the release's name.
+      - "src/share/build.ts"
   workflow_dispatch:
 
 permissions: {}
 
+concurrency:
+  group: fuseview-release
+  cancel-in-progress: false
+
 jobs:
   release:
+    # A manual run from another branch must not publish its filter/.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version-file: "package.json"
 
-      # The same name playpen looks for, from the same code: the hash of filter/.
+      # The same name playpen looks for, from the same code: the hash of filter/'s
+      # Go sources.
       - name: Name the release
         id: name
         run: |
@@ -44,10 +55,10 @@ jobs:
 
       - name: Setup Go
         if: steps.existing.outputs.released != 'true'
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: "filter/go.mod"
-          cache-dependency-path: "filter/go.sum"
+          cache: false
 
       # Static, and the same bytes for the same source and toolchain: no cgo, no
       # build paths, and no VCS stamp, which would differ by commit when

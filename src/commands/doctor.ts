@@ -6,7 +6,11 @@ import { exists } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
-import { fuseviewName, fuseviewPath, hasRelease } from "../share/build.ts";
+import {
+	fuseviewName,
+	fuseviewPath,
+	releaseUnavailable,
+} from "../share/build.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -154,31 +158,24 @@ async function checkFuseview(): Promise<Check> {
 	if (await exists(path)) {
 		return { status: "ok", label: "fuseview", detail: `at ${path}` };
 	}
-	try {
-		if (await hasRelease(name)) {
-			return {
-				status: "ok",
-				label: "fuseview",
-				detail: `downloads the ${name} release on first use`,
-			};
-		}
-	} catch (err) {
+	const unavailable = await releaseUnavailable(name);
+	if (unavailable === undefined) {
 		return {
-			status: "warn",
+			status: "ok",
 			label: "fuseview",
-			detail: `${err instanceof Error ? err.message : err} (${FOR_MASKED})`,
+			detail: `downloads the ${name} release on first use`,
 		};
 	}
-	return checkGo(name);
+	return checkGo(unavailable);
 }
 
-async function checkGo(name: string): Promise<Check> {
+async function checkGo(unavailable: string): Promise<Check> {
 	const path = await which("go");
 	if (!path) {
 		return {
 			status: "warn",
 			label: "fuseview",
-			detail: `no ${name} release for this host, and no \`go\` on PATH to build it; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+			detail: `${unavailable}, and no \`go\` on PATH to build it; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
 		};
 	}
 	// The installed Go, not one that a go.mod in the current directory would
@@ -192,13 +189,13 @@ async function checkGo(name: string): Promise<Check> {
 		return {
 			status: "warn",
 			label: "fuseview",
-			detail: `no ${name} release for this host, and ${version || "unknown version"} at ${path} cannot build it; need Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+			detail: `${unavailable}, and ${version || "unknown version"} at ${path} cannot build it; need Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
 		};
 	}
 	return {
 		status: "ok",
 		label: "fuseview",
-		detail: `builds from filter/ on first use, with ${version} at ${path}`,
+		detail: `${unavailable}; builds from filter/ on first use, with ${version} at ${path}`,
 	};
 }
 
