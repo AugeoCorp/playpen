@@ -6,9 +6,13 @@
 //
 // Each masked path is relative to the project and names a file or directory
 // there, present or not. Once the view is mounted, fuseview writes "ready"
-// and a newline to stdout. On SIGTERM or SIGINT it unmounts and exits 0. A
-// usage error exits 2; any other failure, including the view being unmounted
-// by anyone else, writes one line to stderr and exits 1. Nothing fuseview writes holds file contents; it may name masked paths.
+// and a newline to stdout. On SIGTERM, SIGINT or SIGHUP it unmounts and
+// exits 0. While anything still holds a file in the view, the unmount is
+// lazy: the mountpoint is freed at once, and those files fail from then on.
+//
+// A usage error exits 2. Any other failure, including the view being
+// unmounted by anyone else, writes one line to stderr and exits 1. Nothing
+// fuseview writes holds file contents; it may name masked paths.
 //
 // The view runs as the user and needs fusermount3 and /dev/fuse.
 package main
@@ -17,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 )
@@ -34,7 +39,7 @@ func main() {
 
 func run(project, mountpoint string, masked []string) error {
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	server, err := mount(project, mountpoint, masked)
 	if err != nil {
 		return err
@@ -47,8 +52,8 @@ func run(project, mountpoint string, masked []string) error {
 	fmt.Println("ready")
 	select {
 	case <-stop:
-		if err := server.Unmount(); err != nil {
-			return err
+		if server.Unmount() != nil {
+			return exec.Command("fusermount3", "-u", "-z", mountpoint).Run()
 		}
 		<-served
 		return nil

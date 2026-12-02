@@ -2,14 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -19,19 +18,19 @@ import (
 const secret = "SECRET"
 
 func TestView(t *testing.T) {
-	t.Run("everything unmasked", func(t *testing.T) {
-		project := newProject(t, map[string]string{"readme": "public", "src/main.go": "package main"})
-		view := mountView(t, project, ".env")
-		at := func(name string) string { return filepath.Join(view, name) }
-
+	t.Run("as a plain share", func(t *testing.T) {
 		t.Run("reads what the host wrote", func(t *testing.T) {
-			if got := read(t, at("src/main.go")); got != "package main" {
+			project := newProject(t, map[string]string{"src/main.go": "package main"})
+			view := mountView(t, project, ".env")
+			if got := read(t, filepath.Join(view, "src/main.go")); got != "package main" {
 				t.Errorf("src/main.go reads %q", got)
 			}
 		})
 
 		t.Run("writes a new file through to the host", func(t *testing.T) {
-			if err := os.WriteFile(at("src/new.go"), []byte("package new"), 0o640); err != nil {
+			project := newProject(t, map[string]string{"src/main.go": "package main"})
+			view := mountView(t, project, ".env")
+			if err := os.WriteFile(filepath.Join(view, "src/new.go"), []byte("package new"), 0o640); err != nil {
 				t.Fatal(err)
 			}
 			if got := read(t, filepath.Join(project, "src/new.go")); got != "package new" {
@@ -43,7 +42,9 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("appends to and truncates a file", func(t *testing.T) {
-			appending, err := os.OpenFile(at("readme"), os.O_WRONLY|os.O_APPEND, 0)
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, ".env")
+			appending, err := os.OpenFile(filepath.Join(view, "readme"), os.O_WRONLY|os.O_APPEND, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +55,7 @@ func TestView(t *testing.T) {
 			if got := read(t, filepath.Join(project, "readme")); got != "public and more" {
 				t.Errorf("after the append the host's readme holds %q", got)
 			}
-			if err := os.Truncate(at("readme"), 6); err != nil {
+			if err := os.Truncate(filepath.Join(view, "readme"), 6); err != nil {
 				t.Fatal(err)
 			}
 			if got := read(t, filepath.Join(project, "readme")); got != "public" {
@@ -63,11 +64,13 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("changes a file's mode and times", func(t *testing.T) {
-			if err := os.Chmod(at("readme"), 0o600); err != nil {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, ".env")
+			if err := os.Chmod(filepath.Join(view, "readme"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			modified := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-			if err := os.Chtimes(at("readme"), modified, modified); err != nil {
+			if err := os.Chtimes(filepath.Join(view, "readme"), modified, modified); err != nil {
 				t.Fatal(err)
 			}
 			info := lstat(t, filepath.Join(project, "readme"))
@@ -77,16 +80,18 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("makes, renames and removes directories", func(t *testing.T) {
-			if err := os.MkdirAll(at("build/out"), 0o755); err != nil {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, ".env")
+			if err := os.MkdirAll(filepath.Join(view, "build/out"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Rename(at("build"), at("dist")); err != nil {
+			if err := os.Rename(filepath.Join(view, "build"), filepath.Join(view, "dist")); err != nil {
 				t.Fatal(err)
 			}
 			if info := lstat(t, filepath.Join(project, "dist/out")); !info.IsDir() {
 				t.Errorf("the host's dist/out is %v", info.Mode())
 			}
-			if err := os.RemoveAll(at("dist")); err != nil {
+			if err := os.RemoveAll(filepath.Join(view, "dist")); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Lstat(filepath.Join(project, "dist")); !os.IsNotExist(err) {
@@ -95,13 +100,15 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("makes symlinks and hard links", func(t *testing.T) {
-			if err := os.Symlink("readme", at("link")); err != nil {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, ".env")
+			if err := os.Symlink("readme", filepath.Join(view, "link")); err != nil {
 				t.Fatal(err)
 			}
-			if target, err := os.Readlink(at("link")); err != nil || target != "readme" {
+			if target, err := os.Readlink(filepath.Join(view, "link")); err != nil || target != "readme" {
 				t.Errorf("link points at %q (%v)", target, err)
 			}
-			if err := os.Link(at("readme"), at("hard")); err != nil {
+			if err := os.Link(filepath.Join(view, "readme"), filepath.Join(view, "hard")); err != nil {
 				t.Fatal(err)
 			}
 			if got := read(t, filepath.Join(project, "hard")); got != "public" {
@@ -110,23 +117,31 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("reads a host change to a file at once", func(t *testing.T) {
-			read(t, at("src/main.go"))
+			project := newProject(t, map[string]string{"src/main.go": "package main"})
+			view := mountView(t, project, ".env")
+			read(t, filepath.Join(view, "src/main.go"))
 			hostWrite(t, project, "src/main.go", "package changed")
-			if got := read(t, at("src/main.go")); got != "package changed" {
+			if got := read(t, filepath.Join(view, "src/main.go")); got != "package changed" {
 				t.Errorf("src/main.go reads %q", got)
+			}
+		})
+
+		t.Run("keeps serving after the host renames the project", func(t *testing.T) {
+			parent := t.TempDir()
+			project := filepath.Join(parent, "project")
+			hostWrite(t, project, "readme", "public")
+			view := mountView(t, project, ".env")
+			hostRenameFrom(t, project, filepath.Join(parent, "renamed"))
+			if got := read(t, filepath.Join(view, "readme")); got != "public" {
+				t.Errorf("readme reads %q", got)
 			}
 		})
 	})
 
 	t.Run("placeholders", func(t *testing.T) {
-		project := newProject(t, map[string]string{
-			".env":        secret,
-			"secrets/key": secret,
-			"readme":      "public",
-		})
-		view := mountView(t, project, ".env", "secrets", "absent")
-
 		t.Run("shows a masked file as an empty, read-only file", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret})
+			view := mountView(t, project, ".env")
 			info := lstat(t, filepath.Join(view, ".env"))
 			if !info.Mode().IsRegular() || info.Mode().Perm() != 0o444 || info.Size() != 0 {
 				t.Errorf(".env is %v of %d bytes, want an empty -r--r--r-- file", info.Mode(), info.Size())
@@ -137,6 +152,8 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("shows a masked directory as an empty, read-only directory", func(t *testing.T) {
+			project := newProject(t, map[string]string{"secrets/key": secret})
+			view := mountView(t, project, "secrets")
 			info := lstat(t, filepath.Join(view, "secrets"))
 			if !info.IsDir() || info.Mode().Perm() != 0o555 {
 				t.Errorf("secrets is %v, want dr-xr-xr-x", info.Mode())
@@ -147,19 +164,25 @@ func TestView(t *testing.T) {
 		})
 
 		t.Run("shows a masked entry the host lacks as an empty directory", func(t *testing.T) {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, "absent")
 			if info := lstat(t, filepath.Join(view, "absent")); !info.IsDir() {
 				t.Errorf("absent is %v, want a directory", info.Mode())
 			}
 		})
 
 		t.Run("lists each masked entry once, whether or not the host has it", func(t *testing.T) {
-			want := []string{".env", "absent", "readme", "secrets"}
+			project := newProject(t, map[string]string{".env": secret, "readme": "public"})
+			view := mountView(t, project, ".env", "absent")
+			want := []string{".env", "absent", "readme"}
 			if got := list(t, view); !slices.Equal(got, want) {
 				t.Errorf("the root lists %q, want %q", got, want)
 			}
 		})
 
 		t.Run("answers statfs with a block size above zero, which qemu's 9p server divides by", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret, "secrets/key": secret})
+			view := mountView(t, project, ".env", "secrets", "absent")
 			for _, name := range []string{".", ".env", "secrets", "absent"} {
 				var answer unix.Statfs_t
 				if err := unix.Statfs(filepath.Join(view, name), &answer); err != nil {
@@ -173,106 +196,240 @@ func TestView(t *testing.T) {
 	})
 
 	t.Run("refusals", func(t *testing.T) {
-		project := newProject(t, map[string]string{
-			".env":        secret,
-			"sub/.env":    secret,
-			"secrets/key": secret,
-			"other":       "public",
-		})
-		view := mountView(t, project, ".env", "sub/.env", "secrets")
-		at := func(name string) string { return filepath.Join(view, name) }
-
 		routes := []struct {
 			name   string
-			change func() error
+			change func(view string) error
 		}{
-			{"writing over a masked file", func() error { return os.WriteFile(at(".env"), []byte("guest"), 0o644) }},
-			{"creating a file in a masked directory", func() error { return os.WriteFile(at("secrets/new"), []byte("guest"), 0o644) }},
-			{"making a directory in a masked directory", func() error { return os.Mkdir(at("secrets/new"), 0o755) }},
-			{"renaming a file onto a masked entry", func() error { return os.Rename(at("other"), at(".env")) }},
-			{"renaming a masked entry away", func() error { return os.Rename(at(".env"), at("moved")) }},
-			{"renaming the directory above a masked entry", func() error { return os.Rename(at("sub"), at("moved")) }},
-			{"hard-linking a masked entry to another name", func() error { return os.Link(at(".env"), at("linked")) }},
-			{"hard-linking a file onto a masked entry", func() error { return os.Link(at("other"), at("sub/.env")) }},
-			{"making a symlink at a masked entry", func() error { return os.Symlink("other", at(".env")) }},
-			{"changing a masked entry's mode", func() error { return os.Chmod(at(".env"), 0o666) }},
-			{"removing a masked file", func() error { return os.Remove(at(".env")) }},
-			{"removing a masked directory", func() error { return os.Remove(at("secrets")) }},
-			{"removing a tree that holds a masked entry", func() error { return os.RemoveAll(at("sub")) }},
+			{"writing over a masked file", func(view string) error {
+				return os.WriteFile(filepath.Join(view, ".env"), []byte("guest"), 0o644)
+			}},
+			{"creating a file in a masked directory", func(view string) error {
+				return os.WriteFile(filepath.Join(view, "secrets/new"), []byte("guest"), 0o644)
+			}},
+			{"making a directory in a masked directory", func(view string) error {
+				return os.Mkdir(filepath.Join(view, "secrets/new"), 0o755)
+			}},
+			{"renaming a file onto a masked entry", func(view string) error {
+				return os.Rename(filepath.Join(view, "other"), filepath.Join(view, ".env"))
+			}},
+			{"renaming a masked entry away", func(view string) error {
+				return os.Rename(filepath.Join(view, ".env"), filepath.Join(view, "moved"))
+			}},
+			{"renaming the directory above a masked entry", func(view string) error {
+				return os.Rename(filepath.Join(view, "sub"), filepath.Join(view, "moved"))
+			}},
+			{"hard-linking a masked entry to another name", func(view string) error {
+				return os.Link(filepath.Join(view, ".env"), filepath.Join(view, "linked"))
+			}},
+			{"hard-linking a file onto a masked entry", func(view string) error {
+				return os.Link(filepath.Join(view, "other"), filepath.Join(view, "sub/.env"))
+			}},
+			{"making a symlink at a masked entry", func(view string) error {
+				return os.Symlink("other", filepath.Join(view, ".env"))
+			}},
+			{"changing a masked entry's mode", func(view string) error {
+				return os.Chmod(filepath.Join(view, ".env"), 0o666)
+			}},
+			{"removing a masked file", func(view string) error {
+				return os.Remove(filepath.Join(view, ".env"))
+			}},
+			{"removing a masked directory", func(view string) error {
+				return os.Remove(filepath.Join(view, "secrets"))
+			}},
+			{"removing a tree that holds a masked entry", func(view string) error {
+				return os.RemoveAll(filepath.Join(view, "sub"))
+			}},
 		}
 		for _, route := range routes {
 			t.Run("refuses "+route.name, func(t *testing.T) {
-				if err := route.change(); err == nil {
+				project := newProject(t, map[string]string{
+					".env":        secret,
+					"sub/.env":    secret,
+					"secrets/key": secret,
+					"other":       "public",
+				})
+				view := mountView(t, project, ".env", "sub/.env", "secrets")
+
+				if err := route.change(view); err == nil {
 					t.Error("the change was allowed")
 				}
+
 				for _, name := range []string{".env", "sub/.env", "secrets/key"} {
 					if got := read(t, filepath.Join(project, name)); got != secret {
 						t.Errorf("the host's %s now holds %q", name, got)
 					}
 				}
+				if mode := lstat(t, filepath.Join(project, ".env")).Mode().Perm(); mode != 0o644 {
+					t.Errorf("the host's .env now has mode %v", mode)
+				}
+				if mode := lstat(t, filepath.Join(view, ".env")).Mode().Perm(); mode != 0o444 {
+					t.Errorf("the placeholder .env now has mode %v", mode)
+				}
 			})
 		}
 
+		t.Run("refuses a symlink at a missing directory above a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"readme": "public"})
+			elsewhere := t.TempDir()
+			view := mountView(t, project, "config/.env")
+
+			if err := os.Symlink(elsewhere, filepath.Join(view, "config")); err == nil {
+				t.Error("the symlink was made, so the host's next write to config/.env would land outside the project")
+			}
+		})
+
 		t.Run("resolves a guest symlink to a masked entry to its placeholder", func(t *testing.T) {
-			if err := os.Symlink(".env", at("link")); err != nil {
+			project := newProject(t, map[string]string{".env": secret})
+			view := mountView(t, project, ".env")
+			if err := os.Symlink(".env", filepath.Join(view, "link")); err != nil {
 				t.Fatal(err)
 			}
-			if got := read(t, at("link")); got != "" {
+			if got := read(t, filepath.Join(view, "link")); got != "" {
 				t.Errorf("the symlink reads %q, want nothing", got)
 			}
 		})
 	})
 
 	t.Run("files the host has kept at a masked entry", func(t *testing.T) {
-		project := newProject(t, map[string]string{".env": secret, ".env.local": secret})
-		view := mountView(t, project, ".env")
-
 		t.Run("refuses one the host renamed to another name", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret})
+			view := mountView(t, project, ".env")
 			hostRename(t, project, ".env", "moved")
-			t.Cleanup(func() { hostRename(t, project, "moved", ".env") })
 			expectRefused(t, filepath.Join(view, "moved"))
 		})
 
 		t.Run("refuses one the host hard-linked to another name", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret})
+			view := mountView(t, project, ".env")
 			hostLink(t, project, ".env", "linked")
 			expectRefused(t, filepath.Join(view, "linked"))
 		})
 
 		t.Run("refuses the target of a symlink the host put at a masked entry", func(t *testing.T) {
-			hostRename(t, project, ".env", ".env.old")
-			t.Cleanup(func() { hostRename(t, project, ".env.old", ".env") })
+			project := newProject(t, map[string]string{".env.local": secret})
+			view := mountView(t, project, ".env")
 			if err := os.Symlink(".env.local", filepath.Join(project, ".env")); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { os.Remove(filepath.Join(project, ".env")) })
 			expectRefused(t, filepath.Join(view, ".env.local"))
+		})
+
+		t.Run("refuses stat and changes through a name the guest looked up before the host linked it there", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret, "foo": "public"})
+			view := mountView(t, project, ".env")
+			lstat(t, filepath.Join(view, "foo"))
+			if err := os.Remove(filepath.Join(project, "foo")); err != nil {
+				t.Fatal(err)
+			}
+			hostLink(t, project, ".env", "foo")
+
+			var attributes unix.Statx_t
+			if err := unix.Statx(unix.AT_FDCWD, filepath.Join(view, "foo"), unix.AT_STATX_FORCE_SYNC, unix.STATX_SIZE, &attributes); err == nil {
+				t.Errorf("a fresh stat of foo was allowed and shows %d bytes", attributes.Size)
+			}
+			if err := os.Chmod(filepath.Join(view, "foo"), 0o666); err == nil {
+				t.Error("chmod of foo was allowed")
+			}
+			if err := os.Truncate(filepath.Join(view, "foo"), 0); err == nil {
+				t.Error("truncate of foo was allowed")
+			}
+			if file, err := os.OpenFile(filepath.Join(view, "foo"), os.O_WRONLY|os.O_TRUNC, 0); err == nil {
+				file.Close()
+				t.Error("opening foo to truncate it was allowed")
+			}
+			if got := read(t, filepath.Join(project, ".env")); got != secret {
+				t.Errorf("the host's .env now holds %q", got)
+			}
+			if mode := lstat(t, filepath.Join(project, ".env")).Mode().Perm(); mode != 0o644 {
+				t.Errorf("the host's .env now has mode %v", mode)
+			}
 		})
 	})
 
-	t.Run("stops reading an open file once the host renames it onto a masked entry", func(t *testing.T) {
-		project := newProject(t, map[string]string{"draft": "public"})
-		view := mountView(t, project, ".env")
-		open, err := os.Open(filepath.Join(view, "draft"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer open.Close()
+	t.Run("open files", func(t *testing.T) {
+		t.Run("stop reading once the host renames them onto a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"draft": "public"})
+			view := mountView(t, project, ".env")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDONLY)
 
-		hostRename(t, project, "draft", ".env")
+			hostRename(t, project, "draft", ".env")
 
-		if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
-			t.Errorf("read %d bytes after the rename, want it refused (error: %v)", count, err)
-		}
+			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
+				t.Errorf("read %d bytes after the rename, want it refused (error: %v)", count, err)
+			}
+		})
+
+		t.Run("stop reading once the host moves them into a masked directory", func(t *testing.T) {
+			project := newProject(t, map[string]string{"draft": "public", "secrets/key": secret})
+			view := mountView(t, project, "secrets")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDONLY)
+
+			hostRename(t, project, "draft", "secrets/draft")
+
+			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
+				t.Errorf("read %d bytes after the move, want it refused (error: %v)", count, err)
+			}
+		})
+
+		t.Run("stop reading once the host renames the project and moves them into a masked directory", func(t *testing.T) {
+			parent := t.TempDir()
+			project := filepath.Join(parent, "project")
+			hostWrite(t, project, "draft", "public")
+			hostWrite(t, project, "secrets/key", secret)
+			view := mountView(t, project, "secrets")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDONLY)
+
+			renamed := filepath.Join(parent, "renamed")
+			hostRenameFrom(t, project, renamed)
+			hostRename(t, renamed, "draft", "secrets/draft")
+			hostWrite(t, renamed, "secrets/draft", secret)
+
+			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
+				t.Errorf("read %d bytes after the move, want it refused (error: %v)", count, err)
+			}
+		})
+
+		t.Run("stop writing once the host renames them onto a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"draft": "public"})
+			view := mountView(t, project, ".env")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDWR)
+
+			hostRename(t, project, "draft", ".env")
+			hostWrite(t, project, ".env", secret)
+
+			if _, err := open.WriteAt([]byte("guest"), 0); err == nil {
+				t.Error("the write was allowed")
+			}
+			if got := read(t, filepath.Join(project, ".env")); got != secret {
+				t.Errorf("the host's .env now holds %q", got)
+			}
+		})
+
+		t.Run("refuse truncating and a fresh stat once the host renames them onto a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"draft": "public"})
+			view := mountView(t, project, ".env")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDWR)
+
+			hostRename(t, project, "draft", ".env")
+			hostWrite(t, project, ".env", secret)
+
+			if err := open.Truncate(0); err == nil {
+				t.Error("ftruncate was allowed")
+			}
+			var attributes unix.Statx_t
+			if err := unix.Statx(int(open.Fd()), "", unix.AT_EMPTY_PATH|unix.AT_STATX_FORCE_SYNC, unix.STATX_SIZE, &attributes); err == nil {
+				t.Errorf("a fresh fstat was allowed and shows %d bytes", attributes.Size)
+			}
+			if got := read(t, filepath.Join(project, ".env")); got != secret {
+				t.Errorf("the host's .env now holds %q", got)
+			}
+		})
 	})
 
 	t.Run("keeps a directory's masks after the host renames it", func(t *testing.T) {
 		project := newProject(t, map[string]string{"sub/readme": "public"})
 		view := mountView(t, project, "sub/.env")
-		held, err := os.Open(filepath.Join(view, "sub"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer held.Close()
+		held := openView(t, filepath.Join(view, "sub"), os.O_RDONLY)
 
 		hostRename(t, project, "sub", "sub.old")
 		hostWrite(t, project, "sub.old/.env", secret)
@@ -297,11 +454,7 @@ func TestView(t *testing.T) {
 			t.Run(target.name, func(t *testing.T) {
 				project := newProject(t, map[string]string{"sub/key": "public", "secrets/key": secret})
 				view := mountView(t, project, "secrets")
-				held, err := os.Open(filepath.Join(view, "sub"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer held.Close()
+				held := openView(t, filepath.Join(view, "sub"), os.O_RDONLY)
 
 				if err := os.RemoveAll(filepath.Join(project, "sub")); err != nil {
 					t.Fatal(err)
@@ -321,44 +474,72 @@ func TestView(t *testing.T) {
 		}
 	})
 
-	t.Run("reads no secret while the host replaces masked files", func(t *testing.T) {
-		project := newProject(t, map[string]string{".env": secret, "sub/.env": secret, "readme": "public"})
-		view := mountView(t, project, ".env", "sub/.env")
-		scratch := t.TempDir()
+	t.Run("never lists a directory the guest holds through a host symlink that replaced it", func(t *testing.T) {
+		outside := newProject(t, map[string]string{"outside-only": secret})
+		project := newProject(t, map[string]string{"sub/key": "public"})
+		view := mountView(t, project, ".env")
+		held := openView(t, filepath.Join(view, "sub"), os.O_RDONLY)
+
+		if err := os.RemoveAll(filepath.Join(project, "sub")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(project, "sub")); err != nil {
+			t.Fatal(err)
+		}
+
+		if names, _ := held.Readdirnames(-1); slices.Contains(names, "outside-only") {
+			t.Errorf("sub lists %q, from outside the project", names)
+		}
+	})
+
+	// The host renames a fresh public draft onto .env, writes the secret
+	// into it there, then moves it to stash and deletes it, while readers
+	// hold the draft open and read stash by name. Only the record and the
+	// recheck of open files stand between them and the secret. The view can
+	// only record a file at .env once some guest call looks, so the host
+	// side makes one before moving it on.
+	t.Run("reads no secret while the host moves masked files under open readers", func(t *testing.T) {
+		project := newProject(t, map[string]string{"readme": "public"})
+		view := mountView(t, project, ".env")
 		deadline := time.Now().Add(2 * time.Second)
 		var reads, leaks atomic.Int64
 		var group sync.WaitGroup
 
 		group.Go(func() {
-			replacements := []func(name string){
-				func(name string) {
-					hostWrite(t, scratch, "next", secret)
-					hostRenameFrom(t, filepath.Join(scratch, "next"), filepath.Join(project, name))
-				},
-				func(name string) {
-					os.Remove(filepath.Join(project, name))
-					hostWrite(t, project, name, secret)
-				},
-				func(name string) { hostWrite(t, project, name, secret) },
-			}
-			for round := 0; time.Now().Before(deadline); round++ {
-				replacements[round%len(replacements)](".env")
-				replacements[round%len(replacements)]("sub/.env")
+			for time.Now().Before(deadline) {
+				hostWrite(t, project, "draft", "public")
+				hostRename(t, project, "draft", ".env")
+				hostWrite(t, project, ".env", secret)
+				read(t, filepath.Join(view, "readme"))
+				hostRename(t, project, ".env", "stash")
+				os.Remove(filepath.Join(project, "stash"))
 			}
 		})
 		for range 4 {
 			group.Go(func() {
+				contents := make([]byte, 64)
 				for time.Now().Before(deadline) {
-					for _, name := range readable(view) {
-						contents, err := os.ReadFile(filepath.Join(view, name))
-						if err != nil {
-							continue
+					held, err := os.Open(filepath.Join(view, "draft"))
+					if err != nil {
+						continue
+					}
+					for range 50 {
+						if count, err := held.ReadAt(contents, 0); count > 0 {
+							reads.Add(1)
+							if bytes.Contains(contents[:count], []byte(secret)) {
+								leaks.Add(1)
+							}
+						} else if err == nil {
+							reads.Add(1)
 						}
-						reads.Add(1)
-						if bytes.Contains(contents, []byte(secret)) {
-							leaks.Add(1)
+						if stashed, err := os.ReadFile(filepath.Join(view, "stash")); err == nil {
+							reads.Add(1)
+							if bytes.Contains(stashed, []byte(secret)) {
+								leaks.Add(1)
+							}
 						}
 					}
+					held.Close()
 				}
 			})
 		}
@@ -413,16 +594,15 @@ func mountView(t *testing.T, project string, masked ...string) string {
 	return mountpoint
 }
 
-// readable names every file under the view's root and sub, masked or not.
-func readable(view string) []string {
-	names := []string{}
-	for _, directory := range []string{".", "sub"} {
-		entries, _ := os.ReadDir(filepath.Join(view, directory))
-		for _, entry := range entries {
-			names = append(names, filepath.Join(directory, entry.Name()))
-		}
+// openView opens a file in the view until the test ends.
+func openView(t *testing.T, name string, flags int) *os.File {
+	t.Helper()
+	open, err := os.OpenFile(name, flags, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return names
+	t.Cleanup(func() { open.Close() })
+	return open
 }
 
 func expectRefused(t *testing.T, name string) {
@@ -430,9 +610,7 @@ func expectRefused(t *testing.T, name string) {
 	contents, err := os.ReadFile(name)
 	if err == nil {
 		t.Errorf("%s read %q, want it refused", name, contents)
-		return
-	}
-	if !strings.Contains(err.Error(), syscall.EACCES.Error()) {
+	} else if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("%s failed with %v, want permission denied", name, err)
 	}
 }
@@ -450,7 +628,7 @@ func read(t *testing.T, name string) string {
 	t.Helper()
 	contents, err := os.ReadFile(name)
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
 	}
 	return string(contents)
 }

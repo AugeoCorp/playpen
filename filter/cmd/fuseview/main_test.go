@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -22,43 +24,40 @@ func TestFuseview(t *testing.T) {
 		t.Fatalf("building fuseview: %v\n%s", err, output)
 	}
 
-	t.Run("serves the view until SIGTERM, then unmounts and exits 0", func(t *testing.T) {
-		requireFuse(t)
-		project := newProject(t, map[string]string{".env": secret})
-		mountpoint := t.TempDir()
-		command := exec.Command(binary, project, mountpoint, ".env")
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		stdout, err := command.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := command.Start(); err != nil {
-			t.Fatal(err)
-		}
-		output := bufio.NewReader(stdout)
-		if line, err := output.ReadString('\n'); line != "ready\n" {
-			command.Process.Kill()
-			t.Fatalf("fuseview wrote %q (%v), want ready; stderr: %s", line, err, stderr.String())
-		}
-		if got := read(t, filepath.Join(mountpoint, ".env")); got != "" {
-			t.Errorf(".env reads %q through the view, want nothing", got)
-		}
+	for _, stop := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
+		t.Run("serves the view until "+unix.SignalName(stop)+", then unmounts and exits 0", func(t *testing.T) {
+			project := newProject(t, map[string]string{".env": secret})
+			mountpoint := t.TempDir()
+			running := startFuseview(t, binary, project, mountpoint, ".env")
+			if got := read(t, filepath.Join(mountpoint, ".env")); got != "" {
+				t.Errorf(".env reads %q through the view, want nothing", got)
+			}
 
-		if err := command.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
+			output, err := running.stop(stop)
+
+			if err != nil {
+				t.Errorf("fuseview exited with %v; it wrote: %s", err, output)
+			}
+			expectUnmounted(t, mountpoint)
+			if strings.Contains(output, secret) {
+				t.Error("fuseview wrote the secret")
+			}
+		})
+	}
+
+	t.Run("detaches a view still in use when it stops, and exits 0", func(t *testing.T) {
+		project := newProject(t, map[string]string{"readme": "public"})
+		mountpoint := t.TempDir()
+		running := startFuseview(t, binary, project, mountpoint, ".env")
+		held := openView(t, filepath.Join(mountpoint, "readme"), os.O_RDONLY)
+
+		output, err := running.stop(syscall.SIGTERM)
+
+		if err != nil {
+			t.Errorf("fuseview exited with %v; it wrote: %s", err, output)
 		}
-		if err := command.Wait(); err != nil {
-			t.Errorf("fuseview exited with %v after SIGTERM; stderr: %s", err, stderr.String())
-		}
-		var mounted unix.Statfs_t
-		if err := unix.Statfs(mountpoint, &mounted); err != nil || mounted.Type == fuseMagic {
-			t.Errorf("the mountpoint is still a FUSE mount, or unreadable (%v)", err)
-		}
-		rest, _ := output.ReadString(0)
-		if strings.Contains(rest+stderr.String(), secret) {
-			t.Error("fuseview wrote the secret")
-		}
+		expectUnmounted(t, mountpoint)
+		held.Close()
 	})
 
 	t.Run("exits 2 without a project and a mountpoint", func(t *testing.T) {
@@ -77,4 +76,51 @@ func TestFuseview(t *testing.T) {
 			t.Errorf("fuseview wrote %q, want it to name the entry", output)
 		}
 	})
+}
+
+// fuseview is a running fuseview process.
+type fuseview struct {
+	command *exec.Cmd
+	stdout  *bufio.Reader
+	stderr  *bytes.Buffer
+}
+
+// startFuseview runs fuseview until it reports ready.
+func startFuseview(t *testing.T, binary string, arguments ...string) fuseview {
+	t.Helper()
+	requireFuse(t)
+	running := fuseview{command: exec.Command(binary, arguments...), stderr: &bytes.Buffer{}}
+	running.command.Stderr = running.stderr
+	stdout, err := running.command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := running.command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { running.command.Process.Kill() })
+	running.stdout = bufio.NewReader(stdout)
+	if line, err := running.stdout.ReadString('\n'); line != "ready\n" {
+		t.Fatalf("fuseview wrote %q (%v), want ready", line, err)
+	}
+	return running
+}
+
+// stop signals fuseview and waits for it to exit. It returns everything
+// fuseview wrote after ready.
+func (f fuseview) stop(signal syscall.Signal) (string, error) {
+	if err := f.command.Process.Signal(signal); err != nil {
+		return "", err
+	}
+	rest, _ := io.ReadAll(f.stdout)
+	err := f.command.Wait()
+	return string(rest) + f.stderr.String(), err
+}
+
+func expectUnmounted(t *testing.T, mountpoint string) {
+	t.Helper()
+	var mounted unix.Statfs_t
+	if err := unix.Statfs(mountpoint, &mounted); err != nil || mounted.Type == fuseMagic {
+		t.Errorf("the mountpoint is still a FUSE mount, or unreadable (%v)", err)
+	}
 }

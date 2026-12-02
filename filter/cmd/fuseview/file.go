@@ -48,6 +48,9 @@ func (v *view) openFile(relative string, flags int, mode uint32) (*file, syscall
 	return open, 0
 }
 
+// Read guards before and after the read: the host can rename the file onto
+// a masked path and write to it between the first guard and the read, and
+// then the data is dropped.
 func (f *file) Read(ctx context.Context, destination []byte, offset int64) (fuse.ReadResult, syscall.Errno) {
 	if errno := f.view.guard(f.fd); errno != 0 {
 		return nil, errno
@@ -56,9 +59,14 @@ func (f *file) Read(ctx context.Context, destination []byte, offset int64) (fuse
 	if err != nil {
 		return nil, fs.ToErrno(err)
 	}
+	if errno := f.view.guard(f.fd); errno != 0 {
+		return nil, errno
+	}
 	return fuse.ReadResultData(destination[:count]), 0
 }
 
+// Write guards before and after the write, so a write that raced a rename
+// onto a masked path is reported as refused.
 func (f *file) Write(ctx context.Context, data []byte, offset int64) (uint32, syscall.Errno) {
 	if errno := f.view.guard(f.fd); errno != 0 {
 		return 0, errno
@@ -66,6 +74,9 @@ func (f *file) Write(ctx context.Context, data []byte, offset int64) (uint32, sy
 	count, err := unix.Pwrite(f.fd, data, offset)
 	if err != nil {
 		return 0, fs.ToErrno(err)
+	}
+	if errno := f.view.guard(f.fd); errno != 0 {
+		return 0, errno
 	}
 	return uint32(count), 0
 }

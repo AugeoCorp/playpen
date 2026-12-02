@@ -26,8 +26,6 @@ type view struct {
 	// root is the project directory, opened once. Every host path the view
 	// touches is resolved beneath it.
 	root int
-	// rootPath is the project directory as /proc/self/fd names it.
-	rootPath string
 	// placeholders holds the node identity of each masked entry. Its type
 	// is the host entry's at mount, or a directory when there is none.
 	placeholders map[string]fs.StableAttr
@@ -46,11 +44,7 @@ func mount(project, mountpoint string, masked []string) (*fuse.Server, error) {
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: project, Err: err}
 	}
-	rootPath, err := os.Readlink(descriptorPath(root))
-	if err != nil {
-		return nil, err
-	}
-	view := &view{rules: rules, root: root, rootPath: rootPath, placeholders: map[string]fs.StableAttr{}}
+	view := &view{rules: rules, root: root, placeholders: map[string]fs.StableAttr{}}
 	for index, entry := range rules.Entries() {
 		mode := uint32(syscall.S_IFDIR)
 		var host unix.Stat_t
@@ -60,9 +54,14 @@ func mount(project, mountpoint string, masked []string) (*fuse.Server, error) {
 		view.placeholders[entry] = fs.StableAttr{Mode: mode, Ino: placeholderInodes + uint64(index)}
 	}
 	view.look()
-	return fs.Mount(mountpoint, &node{view: view}, &fs.Options{
+	server, err := fs.Mount(mountpoint, &node{view: view}, &fs.Options{
 		MountOptions: fuse.MountOptions{FsName: "fuseview", Name: "fuseview"},
 	})
+	if err != nil {
+		unix.Close(root)
+		return nil, err
+	}
+	return server, nil
 }
 
 // open resolves a project path beneath the root without following any
@@ -85,14 +84,17 @@ func (v *view) open(relative string, flags int, mode uint32) (int, error) {
 }
 
 // stat reads a project path's attributes, of the symlink itself for a
-// symlink.
-func (v *view) stat(relative string, attributes *syscall.Stat_t) error {
+// symlink, once the file passes the guard.
+func (v *view) stat(relative string, attributes *syscall.Stat_t) syscall.Errno {
 	fd, err := v.open(relative, unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return err
+		return fs.ToErrno(err)
 	}
 	defer unix.Close(fd)
-	return syscall.Fstat(fd, attributes)
+	if errno := v.guard(fd); errno != 0 {
+		return errno
+	}
+	return fs.ToErrno(syscall.Fstat(fd, attributes))
 }
 
 func (v *view) statfs(out *fuse.StatfsOut) syscall.Errno {
@@ -105,9 +107,9 @@ func (v *view) statfs(out *fuse.StatfsOut) syscall.Errno {
 }
 
 // look records the file at each masked entry now, following symlinks, since
-// a symlinked entry masks what it points at. Every check looks first, so a
-// file is recorded once it has stood at an entry while the guest did
-// anything at all.
+// a symlinked entry masks what it points at. Every lookup, create,
+// attribute read or change, open, read and write looks first, so a file is
+// recorded once it has stood at an entry while the guest did any of those.
 func (v *view) look() {
 	for _, entry := range v.rules.Entries() {
 		if identity, err := identify(v.root, entry, 0); err == nil {
@@ -124,29 +126,39 @@ func (v *view) tainted(fd int) bool {
 	return err != nil || v.seen.Has(identity)
 }
 
-// guard refuses an open file that now stands at a masked path, or has stood
-// at a masked entry: the host may have renamed it, or a directory above it,
-// since the guest opened it. The kernel keeps a descriptor's path in step
-// with renames, so /proc names where the file is now.
+// guard refuses a file that now stands at a masked path, outside the
+// project, or has stood at a masked entry: the host may have renamed it, or
+// a directory above it, since the guest reached it. The kernel keeps a
+// descriptor's path in step with renames, of the file and of the project
+// alike, so /proc names where both are now.
 func (v *view) guard(fd int) syscall.Errno {
-	hostPath, err := os.Readlink(descriptorPath(fd))
+	relative, inside, err := v.relative(fd)
 	if err != nil {
 		return fs.ToErrno(err)
 	}
-	relative, inside := v.relative(strings.TrimSuffix(hostPath, " (deleted)"))
-	if inside && v.rules.Masked(relative) || v.tainted(fd) {
+	if !inside || v.rules.Masked(relative) || v.tainted(fd) {
 		return syscall.EACCES
 	}
 	return 0
 }
 
-// relative turns a host path into a project path. The second result is
-// false for a path outside the project.
-func (v *view) relative(hostPath string) (string, bool) {
-	if hostPath == v.rootPath {
-		return ".", true
+// relative names an open file's project path. The second result is false
+// for a file outside the project.
+func (v *view) relative(fd int) (string, bool, error) {
+	rootPath, err := os.Readlink(descriptorPath(v.root))
+	if err != nil {
+		return "", false, err
 	}
-	return strings.CutPrefix(hostPath, v.rootPath+"/")
+	hostPath, err := os.Readlink(descriptorPath(fd))
+	if err != nil {
+		return "", false, err
+	}
+	hostPath = strings.TrimSuffix(hostPath, " (deleted)")
+	if hostPath == rootPath {
+		return ".", true, nil
+	}
+	relative, inside := strings.CutPrefix(hostPath, rootPath+"/")
+	return relative, inside, nil
 }
 
 func identify(directory int, name string, flags int) (mask.Identity, error) {

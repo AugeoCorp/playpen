@@ -12,10 +12,10 @@ import (
 )
 
 // cacheTimeout is how long the kernel may keep an entry or its attributes.
-// It is safe because a node is keyed by the path the guest walked and is
-// checked against that path, so a cached entry only ever stands for the name
-// it was checked under; and a placeholder reply carries no timeout, so a
-// masked name is never cached and always comes back to the rules.
+// It is safe because a placeholder reply carries no timeout, so a masked
+// name is never cached and always comes back to the rules; and a cached
+// entry for any other name leads to a node keyed by that name, whose every
+// attribute read or change, open, read and write checks the host file again.
 const cacheTimeout = time.Second
 
 // node is a host file, directory or symlink in the view, keyed by the path
@@ -101,14 +101,15 @@ func entry(out *fuse.EntryOut, host *syscall.Stat_t) {
 
 func (n *node) Getattr(ctx context.Context, handle fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	var host syscall.Stat_t
-	var err error
 	if open, ok := handle.(*file); ok {
-		err = syscall.Fstat(open.fd, &host)
-	} else {
-		err = n.view.stat(n.relative(), &host)
-	}
-	if err != nil {
-		return fs.ToErrno(err)
+		if errno := n.view.guard(open.fd); errno != 0 {
+			return errno
+		}
+		if err := syscall.Fstat(open.fd, &host); err != nil {
+			return fs.ToErrno(err)
+		}
+	} else if errno := n.view.stat(n.relative(), &host); errno != 0 {
+		return errno
 	}
 	out.FromStat(&host)
 	out.SetTimeout(cacheTimeout)
@@ -116,7 +117,7 @@ func (n *node) Getattr(ctx context.Context, handle fs.FileHandle, out *fuse.Attr
 }
 
 // Setattr changes the file through its /proc descriptor path, which names
-// the inode the walk found and is never a symlink.
+// the inode the walk found and is never a symlink, once it passes the guard.
 func (n *node) Setattr(ctx context.Context, handle fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	var fd int
 	if open, ok := handle.(*file); ok {
@@ -128,6 +129,9 @@ func (n *node) Setattr(ctx context.Context, handle fs.FileHandle, in *fuse.SetAt
 		}
 		defer unix.Close(walked)
 		fd = walked
+	}
+	if errno := n.view.guard(fd); errno != 0 {
+		return errno
 	}
 	target := descriptorPath(fd)
 	if mode, ok := in.GetMode(); ok {
@@ -226,7 +230,12 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 	})
 }
 
+// Symlink refuses a name above a masked entry too: the host would follow a
+// symlink there when it next writes the entry, out of the project.
 func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	if n.view.rules.Pinned(n.child(name)) {
+		return nil, syscall.EACCES
+	}
 	return n.make(ctx, name, out, func(directory int) error {
 		return unix.Symlinkat(target, directory, name)
 	})
@@ -262,8 +271,8 @@ func (n *node) make(ctx context.Context, name string, out *fuse.EntryOut, create
 		return nil, fs.ToErrno(err)
 	}
 	var host syscall.Stat_t
-	if err := n.view.stat(n.child(name), &host); err != nil {
-		return nil, fs.ToErrno(err)
+	if errno := n.view.stat(n.child(name), &host); errno != 0 {
+		return nil, errno
 	}
 	return n.adopt(ctx, &host, out), 0
 }
