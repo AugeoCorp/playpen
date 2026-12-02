@@ -131,8 +131,11 @@ async function serveWhileRunning(
 	swap: (policy: Policy, stamp: string) => Promise<void>,
 	checkView: (() => Promise<void>) | undefined,
 ): Promise<void> {
-	while (await vmRunning(instance)) {
+	for (;;) {
 		await sleep(POLL_MS);
+		// Checked just before the view: a view that goes because the VM was
+		// stopped is not a failure to report.
+		if (!(await vmRunning(instance))) return;
 		await checkView?.();
 		const now = await policyStamp(sandbox);
 		if (now === stamp) continue;
