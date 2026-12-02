@@ -20,9 +20,11 @@ playpen claude
 - [bubblewrap](https://github.com/containers/bubblewrap) and
   [socat](http://www.dest-unreach.org/socat/), for the network fence
   (`brew install socat` on a Homebrew host)
-- For a project with `masked`: FUSE (`/dev/fuse`, and `fusermount3` from fuse3),
-  and Go 1.21 or newer, which builds the masking view from `filter/` on first
-  use, fetching the Go version `filter/go.mod` names
+- For a project with `masked`: FUSE (`/dev/fuse`, and `fusermount3` from fuse3).
+  On linux/amd64, playpen downloads the masking view CI built from `filter/` on
+  `main`, and checks it against the release's `SHA256SUMS`. Elsewhere, or on a
+  branch that changes `filter/`, it builds the view on first use with Go 1.21 or
+  newer, which fetches the Go version `filter/go.mod` names
 
 `playpen doctor` checks all of it.
 

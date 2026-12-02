@@ -1,0 +1,74 @@
+name: Release fuseview
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "filter/**"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: "package.json"
+
+      # The same name playpen looks for, from the same code: the hash of filter/.
+      - name: Name the release
+        id: name
+        run: |
+          name=$(node --input-type=module -e 'const { fuseviewName } = await import("./src/share/build.ts"); console.log(await fuseviewName());')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          if gh release view "$NAME" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Go
+        if: steps.existing.outputs.released != 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: "filter/go.mod"
+          cache-dependency-path: "filter/go.sum"
+
+      # Static, and the same bytes for the same source and toolchain: no cgo, no
+      # build paths, and no VCS stamp, which would differ by commit when
+      # filter/ does not.
+      - name: Build fuseview for linux/amd64
+        if: steps.existing.outputs.released != 'true'
+        working-directory: filter
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist/fuseview-linux-amd64 ./cmd/fuseview
+          cd ../dist && sha256sum fuseview-linux-amd64 > SHA256SUMS
+
+      - name: Publish the release
+        if: steps.existing.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          gh release create "$NAME" dist/fuseview-linux-amd64 dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$NAME" \
+            --notes "The masking view built from filter/ at $GITHUB_SHA, for linux/amd64."

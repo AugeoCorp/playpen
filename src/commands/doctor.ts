@@ -2,9 +2,11 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { defineCommand } from "citty";
 import { limaHome } from "../config.ts";
+import { exists } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
+import { fuseviewName, fuseviewPath, hasRelease } from "../share/build.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -141,16 +143,42 @@ const MIN_GO_MINOR = 21;
 const FOR_MASKED = "only a project with `masked` needs it";
 
 /**
- * The masking view is built from `filter/` on first use. Warnings, not
- * failures: a project with no `masked` entries never builds or mounts one.
+ * Which `fuseview` a masked start will use, in the order it looks: the one in
+ * the data directory, the release for this source, a build with the `go` on
+ * PATH. Warnings, not failures: a project with no `masked` entries never needs
+ * one.
  */
-async function checkGo(): Promise<Check> {
+async function checkFuseview(): Promise<Check> {
+	const name = await fuseviewName();
+	const path = fuseviewPath(name);
+	if (await exists(path)) {
+		return { status: "ok", label: "fuseview", detail: `at ${path}` };
+	}
+	try {
+		if (await hasRelease(name)) {
+			return {
+				status: "ok",
+				label: "fuseview",
+				detail: `downloads the ${name} release on first use`,
+			};
+		}
+	} catch (err) {
+		return {
+			status: "warn",
+			label: "fuseview",
+			detail: `${err instanceof Error ? err.message : err} (${FOR_MASKED})`,
+		};
+	}
+	return checkGo(name);
+}
+
+async function checkGo(name: string): Promise<Check> {
 	const path = await which("go");
 	if (!path) {
 		return {
 			status: "warn",
-			label: "go",
-			detail: `not on PATH; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+			label: "fuseview",
+			detail: `no ${name} release for this host, and no \`go\` on PATH to build it; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
 		};
 	}
 	// The installed Go, not one that a go.mod in the current directory would
@@ -163,11 +191,15 @@ async function checkGo(): Promise<Check> {
 	if (code !== 0 || minor === undefined || Number(minor) < MIN_GO_MINOR) {
 		return {
 			status: "warn",
-			label: "go",
-			detail: `${version || "unknown version"} at ${path}; need 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+			label: "fuseview",
+			detail: `no ${name} release for this host, and ${version || "unknown version"} at ${path} cannot build it; need Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
 		};
 	}
-	return { status: "ok", label: "go", detail: `${version} at ${path}` };
+	return {
+		status: "ok",
+		label: "fuseview",
+		detail: `builds from filter/ on first use, with ${version} at ${path}`,
+	};
 }
 
 async function checkDevFuse(): Promise<Check> {
@@ -232,7 +264,7 @@ export default defineCommand({
 			await checkLimaHomeFs(),
 			await checkBwrap(),
 			await checkSocat(),
-			await checkGo(),
+			await checkFuseview(),
 			await checkDevFuse(),
 			await checkFusermount(),
 			await checkInstances(),

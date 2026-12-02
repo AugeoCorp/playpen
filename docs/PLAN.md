@@ -249,17 +249,27 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
       reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `fuseview` is
-      built from `filter/` on first use, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
-      the project directly, as before.
+      `share.json`, as it asks for a policy in `policy.json`. `fuseview` lives
+      at `<data>/share/bin/fuseview-<source hash>`, fetched or built on first
+      use. A project with no masks shares the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
       failing with I/O errors (nothing leaks), and one that hangs hangs the
       guest until `playpen stop`.
-- [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
-      no Go.
+- [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
+      host needs no Go. `.github/workflows/fuseview.yml` runs on a push to
+      `main` that touches `filter/`, names the release `fuseview-<source hash>`
+      with the same `fuseviewName()` playpen uses, and skips a hash already
+      released. It publishes a static `fuseview-linux-amd64` (`CGO_ENABLED=0`,
+      `-trimpath -buildvcs=false -ldflags="-s -w"`) and its `SHA256SUMS`.
+      playpen downloads it when the hash has a release, refuses it on a checksum
+      mismatch, and builds with the `go` on PATH only when there is no release
+      (a 404) or the host is not linux/amd64; any other failure to download is
+      an error that names the URL. `doctor` says which of the three a masked
+      start will use. We trust GitHub Actions on this repo: the checksum catches
+      a corrupted download, not a compromised GitHub.
+- [ ] A linux/arm64 release.
 
 Outside the contract, known limits of the view accepted for now:
 
