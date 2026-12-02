@@ -117,8 +117,7 @@ export async function setMemory(name: string, gib: number): Promise<void> {
 }
 
 /**
- * Replaces the one match of `pattern`, a global regex so every match is
- * counted, in a stopped instance's lima.yaml, which
+ * Replaces the one match of `pattern` in a stopped instance's lima.yaml, which
  * Lima reads when it boots. `limactl edit` cannot express playpen's mounts: its
  * mount flags put every directory at its own path in the guest, and `--set`
  * would need the paths interpolated into a yq expression, since Lima's yq has
@@ -134,7 +133,7 @@ export async function rewriteConfig(
 	assertOurs("edit", name);
 	const path = join(limaHome(), name, "lima.yaml");
 	const yaml = await readFile(path, "utf8");
-	const found = yaml.match(pattern)?.length ?? 0;
+	const found = [...yaml.matchAll(pattern)].length;
 	if (found !== 1) {
 		throw new Error(`${path} has ${found} ${what}, expected 1`);
 	}
@@ -281,4 +280,8 @@ export async function shellInput(
 
 export function isRunning(instance: Instance | null): boolean {
 	return instance?.status === "Running";
+}
+
+export function isStopped(instance: Instance): boolean {
+	return instance.status === "Stopped";
 }

@@ -260,10 +260,13 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       of the template a mask changes. It is the same edit that fills in a
       clone's `mounts`, `lima.rewriteConfig`: the one entry playpen wrote,
       matched exactly and replaced atomically, on playpen's own instances only.
-      A running sandbox is told to restart, and is warned meanwhile if the guest
-      can read its masked paths; a move that fails refuses the start, so a
-      masked sandbox never boots sharing the project directly. Whether the view
-      runs is read from `lima.yaml` after the move.
+      Only a sandbox Lima reports as `Stopped` is edited; in any other state,
+      Broken included, a guest may still be up on the old share, so it is told
+      to restart, and is warned meanwhile if the guest can read its masked
+      paths. A failed move onto the view refuses the start, so a masked sandbox
+      never boots sharing the project directly; a failed move off it warns and
+      starts, still on the view, which then masks nothing. Whether the view runs
+      is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

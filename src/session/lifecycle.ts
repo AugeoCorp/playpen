@@ -311,10 +311,12 @@ async function giveCloneItsMounts(
 /**
  * Where Lima shares the project from is the one thing a mask changes about a
  * sandbox's template, and Lima reads it from lima.yaml only at boot. So a
- * stopped sandbox has it moved there, keeping its disk, and a running one keeps
- * what it booted with until a restart, which `warnMasksNotInView` asks for.
- * Refuses the start when the move fails, so a masked sandbox never boots
- * sharing the project directly.
+ * stopped sandbox has it moved there, keeping its disk. In any other state,
+ * Broken included, a guest may still be up on the share it booted with, so the
+ * file is left alone until a restart, which `warnMasksNotInView` asks for.
+ * A failed move onto the view refuses the start, so a masked sandbox never
+ * boots sharing the project directly. A failed move off it only warns: the
+ * view is still shared, and serves the project with nothing masked.
  */
 async function moveProjectShare(
 	sb: Sandbox,
@@ -322,7 +324,7 @@ async function moveProjectShare(
 	masks: readonly string[],
 ): Promise<void> {
 	const viewed = masks.length > 0;
-	if ((await sharesView(sb)) === viewed || lima.isRunning(instance)) return;
+	if ((await sharesView(sb)) === viewed || !lima.isStopped(instance)) return;
 	const where = viewed ? "through its masking view" : "directly";
 	try {
 		await lima.rewriteConfig(
@@ -332,8 +334,18 @@ async function moveProjectShare(
 			"project share to move",
 		);
 	} catch (err) {
+		const reason = err instanceof Error ? err.message : String(err);
+		if (!viewed) {
+			console.error(
+				`warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: ${reason}`,
+			);
+			console.error(
+				`  rebuild it to share the project directly: playpen remove --yes && playpen start`,
+			);
+			return;
+		}
 		throw new Error(
-			`could not share the project ${where}, so the sandbox was not started: ${err instanceof Error ? err.message : String(err)}\n` +
+			`could not share the project ${where}, so the sandbox was not started: ${reason}\n` +
 				`  rebuild it: playpen remove --yes && playpen start`,
 		);
 	}
@@ -382,9 +394,9 @@ async function applyMasks(
 }
 
 /**
- * The view's masks are fixed while it runs, and a running sandbox keeps the
- * share it booted with, so in both cases the guest can read a path the config
- * now masks until it restarts.
+ * The view's masks are fixed while it runs, and a sandbox that is not stopped
+ * keeps the share it booted with, so in both cases the guest can read a path
+ * the config now masks until it restarts.
  */
 async function warnMasksNotInView(
 	sb: Sandbox,
@@ -424,9 +436,16 @@ async function changedTemplate(
 		return null;
 	}
 	if (current.yaml === previous) return null;
-	// Moved in place instead, by `moveProjectShare`.
-	if (renderFor(sb, current.masks.length === 0).yaml === previous) return null;
+	if (differsOnlyInShare(sb, current, previous)) return null;
 	return `the image or ${CONFIG_FILE} changed since this sandbox was created.`;
+}
+
+function differsOnlyInShare(
+	sb: Sandbox,
+	current: Template,
+	previous: string,
+): boolean {
+	return renderFor(sb, current.masks.length === 0).yaml === previous;
 }
 
 /**

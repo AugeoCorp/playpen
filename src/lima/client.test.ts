@@ -58,3 +58,27 @@ test("an instance playpen did not make has its lima.yaml left as it was", async 
 	);
 	assert.equal(await readFile(path, "utf8"), '{"mounts": []}\n');
 });
+
+test("a lima.yaml with two matches is left as it was", async (t) => {
+	const home = await mkdtemp(join(tmpdir(), "playpen-client-"));
+	const before = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(async () => {
+		process.env.LIMA_HOME = before;
+		await rm(home, { recursive: true, force: true });
+	});
+	const yaml = '{"mounts": [{"location": "/p"}, {"location": "/p"}]}\n';
+	const path = join(home, "playpen-project", "lima.yaml");
+	await mkdir(join(home, "playpen-project"));
+	await writeFile(path, yaml, "utf8");
+	await assert.rejects(
+		rewriteConfig(
+			"playpen-project",
+			/\{"location": "\/p"\}/g,
+			'{"location": "/q"}',
+			"project share to move",
+		),
+		/has 2 project share to move, expected 1/,
+	);
+	assert.equal(await readFile(path, "utf8"), yaml);
+});
