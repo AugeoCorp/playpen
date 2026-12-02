@@ -8,9 +8,18 @@ export interface ImageOptions {
 	mountType: "9p" | "virtiofs" | "reverse-sshfs";
 }
 
+/**
+ * The project's read-write share: the project itself, at the same path inside
+ * the guest, or its masking view shown at the project's path.
+ */
+export interface ProjectMount {
+	location: string;
+	/** Absent when the guest path is `location` itself. */
+	mountPoint?: string;
+}
+
 export interface SandboxOptions extends ImageOptions {
-	/** Host directory to mount read-write, at the same path inside the guest. */
-	mount: string;
+	mount: ProjectMount;
 }
 
 export interface Rendered {
@@ -105,7 +114,7 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 function build(
 	def: ImageDef,
 	opts: ImageOptions,
-	mount: string | null,
+	mount: ProjectMount | null,
 ): Rendered {
 	const hash = imageHash(def);
 	const provision: ProvisionEntry[] = [];
@@ -155,7 +164,7 @@ function build(
 		disk: opts.disk,
 		// On by default on Linux x86_64; a ~100MB download nothing here uses.
 		containerd: { system: false, user: false },
-		mounts: mount === null ? [] : [{ location: mount, writable: true }],
+		mounts: mount === null ? [] : [{ ...mount, writable: true }],
 		mountType: opts.mountType,
 		provision,
 		probes: [

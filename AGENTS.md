@@ -149,7 +149,10 @@ Claude Code cloud container, the `cloud-vm-test` skill
 
 ## Do Not Relitigate
 
-- A mask is not a privacy control. Never call `masked` entries hidden.
+- A mask is a guarded path: the guest never reads a masked path, whatever the
+  host does at it. That is the whole promise. Content the host puts under an
+  unmasked name, a secret moved out of a masked path included, is not covered;
+  never claim more.
 - Project config runs on the host only via `loadTrustedConfig` in
   `src/session/trust.ts`. It executes a snapshot of the approved import graph,
   never the project file. Approvals live outside the mount.

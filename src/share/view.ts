@@ -1,0 +1,130 @@
+import { mkdir, readFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { shareDir } from "../config.ts";
+import { writeAtomic } from "../fs.ts";
+import { describeIssue } from "../issue.ts";
+import { assertSandboxName } from "../session/identity.ts";
+import { ownerSchema } from "../session/proc.ts";
+
+/**
+ * A mounted view of a project in which every masked path is an empty,
+ * read-only placeholder, whatever the host does at it. Lima shares the view at
+ * the project's own path in the guest, so the guest, root included, never
+ * reads a masked path. A project with no masks has no view: Lima shares the
+ * project itself.
+ *
+ * `playpen start` asks for one in `share.json`, as it asks for a network
+ * policy in `policy.json`, and the network helper runs it: the helper already
+ * lives as long as the VM, outside bwrap, and reattaches when it is restarted.
+ */
+export interface View {
+	/** The host directory Lima shares in place of the project. */
+	path: string;
+	/** Fixed while the view runs; a change takes a restart of the VM. */
+	masked: string[];
+	/** Unmounts the view and waits for it to go. */
+	stop(): Promise<void>;
+}
+
+/** What each host OS provides; `platform.ts` picks one. */
+export interface Share {
+	/** Mounts a fresh view and returns once it serves. */
+	startView(
+		sandbox: string,
+		project: string,
+		masked: readonly string[],
+	): Promise<View>;
+	/** The view this sandbox's last helper mounted, if it still runs. */
+	liveView(sandbox: string): Promise<View | undefined>;
+}
+
+export interface ViewPaths {
+	dir: string;
+	/** The mountpoint, and so the `location` Lima shares. */
+	mount: string;
+	/** What `playpen start` asks the helper for. */
+	request: string;
+	/** The running view, written once it serves. */
+	record: string;
+}
+
+export function viewPaths(sandbox: string): ViewPaths {
+	assertSandboxName(sandbox);
+	const dir = join(shareDir(), sandbox);
+	return {
+		dir,
+		mount: join(dir, "mount"),
+		request: join(dir, "share.json"),
+		record: join(dir, "view.json"),
+	};
+}
+
+const viewRequest = z.object(
+	{
+		project: z.string({ error: "must be a path" }),
+		masked: z.array(z.string({ error: "must be a string" }), {
+			error: "must be an array of strings",
+		}),
+	},
+	{ error: "must hold a JSON object" },
+);
+
+export type ViewRequest = z.infer<typeof viewRequest>;
+
+/** No request means the sandbox shares the project itself. */
+export async function writeViewRequest(
+	sandbox: string,
+	request: ViewRequest | undefined,
+): Promise<void> {
+	const paths = viewPaths(sandbox);
+	if (request === undefined) {
+		await unlink(paths.request).catch(() => {});
+		return;
+	}
+	await mkdir(paths.dir, { recursive: true, mode: 0o700 });
+	await writeAtomic(paths.request, `${JSON.stringify(request)}\n`);
+}
+
+/**
+ * Throws on a file that will not parse rather than reading it as no request:
+ * that would share an empty mountpoint, or start a sandbox with nothing
+ * masked.
+ */
+export async function readViewRequest(
+	sandbox: string,
+): Promise<ViewRequest | undefined> {
+	const path = viewPaths(sandbox).request;
+	let raw: string;
+	try {
+		raw = await readFile(path, "utf8");
+	} catch {
+		return undefined;
+	}
+	const result = viewRequest.safeParse(JSON.parse(raw));
+	if (!result.success) throw new Error(describeIssue(result.error, path));
+	return result.data;
+}
+
+/** `pid`, `start` and `boot` are the view process's, not the helper's. */
+const viewRecord = ownerSchema.extend({ masked: z.array(z.string()) });
+
+export type ViewRecord = z.infer<typeof viewRecord>;
+
+export async function writeViewRecord(
+	sandbox: string,
+	record: ViewRecord,
+): Promise<void> {
+	await writeAtomic(viewPaths(sandbox).record, `${JSON.stringify(record)}\n`);
+}
+
+export async function readViewRecord(
+	sandbox: string,
+): Promise<ViewRecord | undefined> {
+	try {
+		const raw = await readFile(viewPaths(sandbox).record, "utf8");
+		return viewRecord.parse(JSON.parse(raw));
+	} catch {
+		return undefined;
+	}
+}

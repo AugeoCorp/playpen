@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { readViewRequest, viewPaths, writeViewRequest } from "./view.ts";
+
+const SANDBOX = "project-0123abcd";
+
+describe("view", () => {
+	let root: string;
+	const saved = process.env.XDG_DATA_HOME;
+
+	beforeEach(async () => {
+		root = await mkdtemp(join(tmpdir(), "playpen-view-"));
+		process.env.XDG_DATA_HOME = root;
+	});
+
+	afterEach(async () => {
+		process.env.XDG_DATA_HOME = saved;
+		await rm(root, { recursive: true, force: true });
+	});
+
+	describe("readViewRequest()", () => {
+		describe("without a request", () => {
+			it("asks for no view", async () => {
+				assert.equal(await readViewRequest(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a request written by start", () => {
+			beforeEach(async () => {
+				await writeViewRequest(SANDBOX, {
+					project: "/home/me/api",
+					masked: [".env"],
+				});
+			});
+
+			it("reads back the project and its masks", async () => {
+				assert.deepEqual(await readViewRequest(SANDBOX), {
+					project: "/home/me/api",
+					masked: [".env"],
+				});
+			});
+
+			it("asks for no view once start withdraws it", async () => {
+				await writeViewRequest(SANDBOX, undefined);
+				assert.equal(await readViewRequest(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a request whose masks are not strings", () => {
+			beforeEach(async () => {
+				await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
+				await writeFile(
+					viewPaths(SANDBOX).request,
+					'{"project": "/home/me/api", "masked": [7]}',
+				);
+			});
+
+			it("refuses it, naming the file and the key, rather than masking nothing", async () => {
+				await assert.rejects(readViewRequest(SANDBOX), {
+					message: `${viewPaths(SANDBOX).request}: \`masked[0]\` must be a string`,
+				});
+			});
+		});
+	});
+});

@@ -2,9 +2,10 @@
 
 Per-project [Lima](https://lima-vm.io) VMs for running coding agents without
 handing them your host filesystem. The project directory is mounted read-write
-at the same path inside the guest, and the sandbox's own Claude history
-directory at `~/.claude/projects`. Nothing else of yours is, unless the project
-config asks for a directory read-only and you approve it.
+at the same path inside the guest, minus the paths the project config masks, and
+the sandbox's own Claude history directory at `~/.claude/projects`. Nothing else
+of yours is, unless the project config asks for a directory read-only and you
+approve it.
 
 ```
 cd ~/projects/api
@@ -19,6 +20,9 @@ playpen claude
 - [bubblewrap](https://github.com/containers/bubblewrap) and
   [socat](http://www.dest-unreach.org/socat/), for the network fence
   (`brew install socat` on a Homebrew host)
+- For a project with `masked`: FUSE (`/dev/fuse`, and `fusermount3` from fuse3),
+  and Go 1.21 or newer, which builds the masking view from `filter/` on first
+  use, fetching the Go version `filter/go.mod` names
 
 `playpen doctor` checks all of it.
 
@@ -85,7 +89,7 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 | Key       | Type                                                                                                                                                   | Effect                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `memory`  | `number`                                                                                                                                               | The sandbox's memory in GiB. Default 8.                                                                                             |
-| `masked`  | `string[]`                                                                                                                                             | Project-relative dirs given guest-local storage, not 9p                                                                             |
+| `masked`  | `string[]`                                                                                                                                             | Project-relative paths the guest never reads; it gets its own storage there                                                         |
 | `mounts`  | `string[]`                                                                                                                                             | Host dirs mounted read-only at the same path in the guest, each approved separately                                                 |
 | `setup`   | `string[]`                                                                                                                                             | Shell commands run in the guest, after masks, in order                                                                              |
 | `network` | `{ allow?: string[]; mode?: "enforce" \| "log"; ports?: (number \| { host: number; guest: number })[]; secrets?: { env: string; hosts: string[] }[] }` | Hosts this project may reach, on top of the ones playpen ships, host ports it sees at its own `localhost`, and credentials it names |
@@ -95,11 +99,19 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   running says so and waits for `playpen stop && playpen start`. Taking the key
   out leaves the memory where it was. A value that is not a whole number above
   zero stops the config loading rather than being skipped.
-- `masked` gives host and guest their own copy of a path: the 9p share is slow,
-  and the two often need different contents there — native modules and toolchain
-  builds are per-platform, and the environments drift.
-- Masked is not hidden. The host copy stays mounted underneath and the guest has
-  root. Keep secrets outside the project.
+- `masked` paths are guarded: the guest never reads one, whatever the host does
+  at it. The project reaches the guest through a view, run on the host, in which
+  each masked path is an empty, read-only placeholder that guest root cannot see
+  past. Over it the guest gets its own storage, so host and guest keep separate
+  copies there, which native modules and toolchain builds need.
+- The guard is on the path, not the content. A secret the host writes under any
+  other name, or moves out of a masked path, is shared like the rest of the
+  project. `docs/PLAN.md` (section 7) lists the narrow cases the view does not
+  catch.
+- Whether a sandbox shares a view is fixed when it is made, so a project that
+  gains its first mask or loses its last is offered a rebuild, as is every
+  sandbox masked before the view existed, once. A different set of masked paths
+  takes effect when the VM next boots: `playpen stop && playpen start`.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

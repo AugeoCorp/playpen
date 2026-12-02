@@ -19,12 +19,13 @@ minutes, and later boots take about 3.
 sh .claude/skills/cloud-vm-test/setup.sh
 ```
 
-As root. It is safe to re-run. It installs QEMU, socat, bubblewrap and
-openssh-client from apt, Lima 2.2.0 from the GitHub release, and Node 24 in
-`/opt/node`. The container's Node 22 cannot strip types, so neither the CLI nor
-`lifecycle.test.ts` runs on it. It also creates the `runner` user, because
-`limactl` refuses to run as root, and gives that user a readable copy of the
-egress proxy's CA. Without the CA, the host-side network helper cannot reach
+As root. It is safe to re-run. It installs QEMU, socat, bubblewrap,
+openssh-client and fuse3 from apt, Go if the image has none, Lima 2.2.0 from the
+GitHub release, and Node 24 in `/opt/node`, and opens `/dev/fuse` to the test
+user for masked projects. The container's Node 22 cannot strip types, so neither
+the CLI nor `lifecycle.test.ts` runs on it. It also creates the `runner` user,
+because `limactl` refuses to run as root, and gives that user a readable copy of
+the egress proxy's CA. Without the CA, the host-side network helper cannot reach
 real hosts. It ends with `pp doctor`.
 
 `pp <args>` is `playpen <args>` run as `runner`, in `$PP_CWD` (default

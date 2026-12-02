@@ -80,15 +80,15 @@ export interface PlaypenConfig {
 	memory?: number;
 
 	/**
-	 * Project-relative paths given guest-local storage instead of the 9p share.
+	 * Project-relative paths the guest never reads, whatever the host does at
+	 * them: the project reaches the guest through a view in which each one is
+	 * an empty, read-only placeholder, which guest root cannot see past. Over
+	 * the placeholder the guest gets its own storage, so host and guest keep
+	 * separate copies there, as they must for native modules and toolchain
+	 * builds.
 	 *
-	 * Two reasons, neither of them privacy: the 9p share is slow, and host and
-	 * guest frequently need different contents at the same path — native modules
-	 * and toolchain builds are per-platform, so one copy cannot serve both.
-	 *
-	 * Masked, not hidden: the host directory stays mounted underneath, and the
-	 * guest has passwordless root and can unmount the mask. Keep secrets outside
-	 * the project directory.
+	 * The guard is on the path, not the content: what the host puts under any
+	 * unmasked name, or moves out of a masked path, the guest can read.
 	 *
 	 * One concrete relative path per entry; a bind mount needs a single target,
 	 * so globs are unsupported.

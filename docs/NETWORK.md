@@ -156,6 +156,18 @@ writes the policy, and says so when the file changed. If the VM is up but its
 helper died, `start` reattaches: a new gatekeeper and relay, no new namespace,
 since qemu and the inside relays were never the helper's children to lose.
 
+**The helper also runs a masked project's view** (`src/share/`), since it is the
+one process that lives as long as the VM, outside bwrap. `start` asks for one in
+`share.json` beside the policy, naming the project and its masks, and only when
+the clone's `lima.yaml` shares the view's mountpoint. The helper mounts the view
+before it spawns the inside half -- qemu shares whatever is at the mountpoint
+when it starts, and bwrap copies the host's mounts as it makes the namespace --
+and stops it after the VM is gone. Killing the helper leaves the view running
+with the VM, like the inside socats, and a reattach adopts it; a reattach that
+finds it gone refuses, since qemu holds the dead mount, and says to restart the
+sandbox. A fresh boot first stops any view a killed helper left behind.
+`fuseview`'s own messages, and the first build of it, land in helper.log.
+
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
 the VM, and re-reads it whenever it has been rewritten, logging the new entry

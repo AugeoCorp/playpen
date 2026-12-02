@@ -1,3 +1,5 @@
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import { defineCommand } from "citty";
 import { limaHome } from "../config.ts";
 import * as lima from "../lima/client.ts";
@@ -133,6 +135,69 @@ async function checkSocat(): Promise<Check> {
 			};
 }
 
+/** The first Go that fetches the toolchain a `go.mod` names when its own is older. */
+const MIN_GO_MINOR = 21;
+
+const FOR_MASKED = "only a project with `masked` needs it";
+
+/**
+ * The masking view is built from `filter/` on first use. Warnings, not
+ * failures: a project with no `masked` entries never builds or mounts one.
+ */
+async function checkGo(): Promise<Check> {
+	const path = await which("go");
+	if (!path) {
+		return {
+			status: "warn",
+			label: "go",
+			detail: `not on PATH; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+		};
+	}
+	// The installed Go, not one that a go.mod in the current directory would
+	// switch to and download.
+	const { code, stdout } = await capture("go", ["env", "GOVERSION"], {
+		env: { ...process.env, GOTOOLCHAIN: "local" },
+	});
+	const version = stdout.trim();
+	const minor = /^go1\.(\d+)/.exec(version)?.[1];
+	if (code !== 0 || minor === undefined || Number(minor) < MIN_GO_MINOR) {
+		return {
+			status: "warn",
+			label: "go",
+			detail: `${version || "unknown version"} at ${path}; need 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
+		};
+	}
+	return { status: "ok", label: "go", detail: `${version} at ${path}` };
+}
+
+async function checkDevFuse(): Promise<Check> {
+	try {
+		await access("/dev/fuse", constants.R_OK | constants.W_OK);
+		return {
+			status: "ok",
+			label: "/dev/fuse",
+			detail: "readable and writable",
+		};
+	} catch {
+		return {
+			status: "warn",
+			label: "/dev/fuse",
+			detail: `missing, or this user cannot open it (${FOR_MASKED})`,
+		};
+	}
+}
+
+async function checkFusermount(): Promise<Check> {
+	const path = await which("fusermount3");
+	return path
+		? { status: "ok", label: "fusermount3", detail: `at ${path}` }
+		: {
+				status: "warn",
+				label: "fusermount3",
+				detail: `not on PATH; install fuse3 (${FOR_MASKED})`,
+			};
+}
+
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
@@ -167,6 +232,9 @@ export default defineCommand({
 			await checkLimaHomeFs(),
 			await checkBwrap(),
 			await checkSocat(),
+			await checkGo(),
+			await checkDevFuse(),
+			await checkFusermount(),
 			await checkInstances(),
 		];
 

@@ -1,0 +1,86 @@
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { shareDir } from "../config.ts";
+import { exists } from "../fs.ts";
+import { attach } from "../sh.ts";
+
+/** The Go module the view is built from, in this checkout of playpen. */
+const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
+
+/** A built binary's name; the hash is of the source it was built from. */
+const BUILT = /^fuseview-[0-9a-f]+$/;
+
+/**
+ * The `fuseview` built from this checkout's `filter/`, building it on first
+ * use and again after any change to the source. Built with the `go` on PATH:
+ * Go 1.21 and newer fetch the toolchain `filter/go.mod` names when theirs is
+ * older. The build's own output goes to this process's stderr, which for the
+ * network helper is helper.log, streamed to `playpen start`.
+ */
+export async function fuseviewBinary(): Promise<string> {
+	const dir = join(shareDir(), "bin");
+	const name = `fuseview-${await sourceHash(FILTER_DIR)}`;
+	const binary = join(dir, name);
+	if (await exists(binary)) return binary;
+
+	console.error(`building the masking view from ${FILTER_DIR}`);
+	await mkdir(dir, { recursive: true });
+	// Renamed into place, so a build that fails or is killed never leaves a
+	// binary that the next start would take as built.
+	const temp = `${binary}.${process.pid}.tmp`;
+	const code = await attach(
+		"go",
+		["build", "-trimpath", "-o", temp, "./cmd/fuseview"],
+		{ cwd: FILTER_DIR },
+	).catch((err: unknown) => {
+		throw new Error(
+			`cannot build the masking view: ${err}; it needs \`go\` 1.21 or newer on PATH`,
+		);
+	});
+	if (code !== 0) {
+		await unlink(temp).catch(() => {});
+		throw new Error(`cannot build the masking view: go build exited ${code}`);
+	}
+	await rename(temp, binary);
+	await removeOlderBuilds(dir, name);
+	return binary;
+}
+
+/**
+ * Every file under `dir`, by path and contents, so any change to the source,
+ * `go.mod` and `go.sum` included, names a new binary.
+ */
+export async function sourceHash(dir: string): Promise<string> {
+	const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+	const files = entries
+		.filter((entry) => entry.isFile())
+		.map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+		.sort();
+	const sources = await Promise.all(
+		files.map(async (file) => ({
+			file,
+			content: await readFile(join(dir, file)),
+		})),
+	);
+	const hash = createHash("sha256");
+	sources.forEach(({ file, content }) => {
+		hash.update(`${file}\0${content.length}\0`).update(content);
+	});
+	return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * A view still running from an older binary keeps running: unlinking a file
+ * does not touch a process that has it open. Temporary files are left alone,
+ * since another start may be building into one.
+ */
+async function removeOlderBuilds(dir: string, current: string): Promise<void> {
+	const names = await readdir(dir);
+	await Promise.all(
+		names
+			.filter((name) => BUILT.test(name) && name !== current)
+			.map((name) => unlink(join(dir, name)).catch(() => {})),
+	);
+}

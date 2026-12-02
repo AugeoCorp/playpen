@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { fuseviewBinary, sourceHash } from "./build.ts";
+
+/**
+ * A `go` that records each build and writes the `-o` file, or fails when the
+ * test says so, so no test needs a Go toolchain or the network.
+ */
+const FAKE_GO = `#!/bin/sh
+echo "$PWD $*" >> "$FAKE_GO_LOG"
+[ "$FAKE_GO_FAILS" = 1 ] && exit 1
+while [ "$1" != -o ]; do shift; done
+echo built > "$2"
+`;
+
+describe("build", () => {
+	let root: string;
+	let builds: string;
+	const saved = {
+		path: process.env.PATH,
+		xdg: process.env.XDG_DATA_HOME,
+	};
+
+	beforeEach(async () => {
+		root = await mkdtemp(join(tmpdir(), "playpen-build-"));
+		await mkdir(join(root, "fake"));
+		await writeFile(join(root, "fake", "go"), FAKE_GO);
+		await chmod(join(root, "fake", "go"), 0o755);
+		builds = join(root, "builds.log");
+		process.env.PATH = `${join(root, "fake")}:${saved.path}`;
+		process.env.XDG_DATA_HOME = join(root, "data");
+		process.env.FAKE_GO_LOG = builds;
+		process.env.FAKE_GO_FAILS = "0";
+		mock.method(console, "error", () => {});
+	});
+
+	afterEach(async () => {
+		process.env.PATH = saved.path;
+		process.env.XDG_DATA_HOME = saved.xdg;
+		mock.restoreAll();
+		await rm(root, { recursive: true, force: true });
+	});
+
+	function binDir(): string {
+		return join(root, "data", "playpen", "share", "bin");
+	}
+
+	async function buildCount(): Promise<number> {
+		const log = await readFile(builds, "utf8").catch(() => "");
+		return log.split("\n").filter((line) => line !== "").length;
+	}
+
+	describe("fuseviewBinary()", () => {
+		describe("on first use", () => {
+			let binary: string;
+
+			beforeEach(async () => {
+				binary = await fuseviewBinary();
+			});
+
+			it("builds fuseview into the data directory, named for its source", async () => {
+				const hash = await sourceHash(
+					new URL("../../filter", import.meta.url).pathname,
+				);
+				assert.equal(binary, join(binDir(), `fuseview-${hash}`));
+				assert.equal(await readFile(binary, "utf8"), "built\n");
+			});
+
+			it("builds from filter/, with the go on PATH", async () => {
+				const filter = new URL("../../filter", import.meta.url).pathname;
+				const [cwd, ...args] = (await readFile(builds, "utf8"))
+					.trim()
+					.split(" ");
+				assert.equal(cwd, filter);
+				assert.deepEqual([args[0], args.at(-1)], ["build", "./cmd/fuseview"]);
+			});
+		});
+
+		describe("when the source was built before", () => {
+			beforeEach(async () => {
+				await fuseviewBinary();
+			});
+
+			it("reuses the build", async () => {
+				await fuseviewBinary();
+				assert.equal(await buildCount(), 1);
+			});
+		});
+
+		describe("with builds of older source in the data directory", () => {
+			beforeEach(async () => {
+				await mkdir(binDir(), { recursive: true });
+				await writeFile(join(binDir(), "fuseview-0123abcd"), "old");
+				await writeFile(join(binDir(), "fuseview-0123abcd.99.tmp"), "");
+			});
+
+			it("removes the older builds and leaves another build's temporary file", async () => {
+				const binary = await fuseviewBinary();
+				const names = await readdir(binDir());
+				assert.deepEqual(names.sort(), [
+					"fuseview-0123abcd.99.tmp",
+					binary.slice(binDir().length + 1),
+				]);
+			});
+		});
+
+		describe("when the build fails", () => {
+			beforeEach(() => {
+				process.env.FAKE_GO_FAILS = "1";
+			});
+
+			it("rejects, saying the build failed", async () => {
+				await assert.rejects(fuseviewBinary(), {
+					message: "cannot build the masking view: go build exited 1",
+				});
+			});
+
+			it("leaves no binary for the next start to take as built", async () => {
+				await fuseviewBinary().catch(() => {});
+				assert.deepEqual(await readdir(binDir()), []);
+			});
+		});
+
+		describe("without go on PATH", () => {
+			beforeEach(() => {
+				process.env.PATH = "/nonexistent";
+			});
+
+			it("rejects, naming the Go it needs", async () => {
+				await assert.rejects(fuseviewBinary(), /needs `go` 1\.21 or newer/);
+			});
+		});
+	});
+
+	describe("sourceHash()", () => {
+		let source: string;
+		let before: string;
+
+		beforeEach(async () => {
+			source = join(root, "source");
+			await mkdir(join(source, "cmd"), { recursive: true });
+			await writeFile(join(source, "go.mod"), "module m\n");
+			await writeFile(join(source, "cmd", "main.go"), "package main\n");
+			before = await sourceHash(source);
+		});
+
+		it("is the same for the same files", async () => {
+			assert.equal(await sourceHash(source), before);
+		});
+
+		it("changes when a file's contents change", async () => {
+			await writeFile(join(source, "cmd", "main.go"), "package main\n\n");
+			assert.notEqual(await sourceHash(source), before);
+		});
+
+		it("changes when a file is renamed", async () => {
+			await rename(join(source, "cmd", "main.go"), join(source, "cmd", "m.go"));
+			assert.notEqual(await sourceHash(source), before);
+		});
+
+		it("changes when a file is added", async () => {
+			await writeFile(join(source, "go.sum"), "");
+			assert.notEqual(await sourceHash(source), before);
+		});
+	});
+});
