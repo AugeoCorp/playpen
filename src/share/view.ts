@@ -23,6 +23,18 @@ export interface View {
 	path: string;
 	/** Fixed while the view runs; a change takes a restart of the VM. */
 	masked: string[];
+	/** Whether the view's process still runs. */
+	alive(): Promise<boolean>;
+	/**
+	 * Resolves once the mounted view answers a stat, and never while it hangs.
+	 * The stat runs in a child process, so a hung one ties up nothing here.
+	 */
+	probe(): Promise<void>;
+	/**
+	 * Aborts the view's connection, so nothing blocked on it waits any longer,
+	 * then kills it, stopped or not.
+	 */
+	kill(): Promise<void>;
 	/** Unmounts the view and waits for it to go. */
 	stop(): Promise<void>;
 }
@@ -47,6 +59,8 @@ export interface ViewPaths {
 	request: string;
 	/** The running view, written once it serves. */
 	record: string;
+	/** Why the helper stopped the VM, for the next session to say. */
+	stopped: string;
 }
 
 export function viewPaths(sandbox: string): ViewPaths {
@@ -57,6 +71,7 @@ export function viewPaths(sandbox: string): ViewPaths {
 		mount: join(dir, "mount"),
 		request: join(dir, "share.json"),
 		record: join(dir, "view.json"),
+		stopped: join(dir, "stopped"),
 	};
 }
 
@@ -106,8 +121,15 @@ export async function readViewRequest(
 	return result.data;
 }
 
-/** `pid`, `start` and `boot` are the view process's, not the helper's. */
-const viewRecord = ownerSchema.extend({ masked: z.array(z.string()) });
+/**
+ * `pid`, `start` and `boot` are the view process's, not the helper's.
+ * `connection` is its FUSE connection, read from mountinfo once it serves
+ * rather than from a stat, which a hung view would block.
+ */
+const viewRecord = ownerSchema.extend({
+	masked: z.array(z.string()),
+	connection: z.int(),
+});
 
 export type ViewRecord = z.infer<typeof viewRecord>;
 
@@ -127,4 +149,26 @@ export async function readViewRecord(
 	} catch {
 		return undefined;
 	}
+}
+
+/** No reason clears it, once a session has said it. */
+export async function writeStopReason(
+	sandbox: string,
+	reason: string | undefined,
+): Promise<void> {
+	const path = viewPaths(sandbox).stopped;
+	if (reason === undefined) {
+		await unlink(path).catch(() => {});
+		return;
+	}
+	await writeAtomic(path, `${reason}\n`);
+}
+
+export async function readStopReason(
+	sandbox: string,
+): Promise<string | undefined> {
+	const reason = await readFile(viewPaths(sandbox).stopped, "utf8").catch(
+		() => undefined,
+	);
+	return reason?.trim();
 }

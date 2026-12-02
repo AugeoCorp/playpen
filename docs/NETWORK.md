@@ -163,10 +163,24 @@ the clone's `lima.yaml` shares the view's mountpoint. The helper mounts the view
 before it spawns the inside half -- qemu shares whatever is at the mountpoint
 when it starts, and bwrap copies the host's mounts as it makes the namespace --
 and stops it after the VM is gone. Killing the helper leaves the view running
-with the VM, like the inside socats, and a reattach adopts it; a reattach that
-finds it gone refuses, since qemu holds the dead mount, and says to restart the
-sandbox. A fresh boot first stops any view a killed helper left behind.
-`fuseview`'s own messages, and the first build of it, land in helper.log.
+with the VM, like the inside socats, and a reattach adopts it. A fresh boot
+first stops any view a killed helper left behind, and unmounts what a dead one
+left. `fuseview`'s own messages, and the first build of it, land in helper.log.
+
+**The helper now stops the VM when the view fails**, the one case where it does:
+otherwise a dead helper, or a live one, leaves the VM up. On the same pass that
+watches the VM it checks that `fuseview` runs and that the mount answers
+`stat --file-system`, run as a child process so a hung mount ties up nothing in
+the helper, one probe at a time. A view that exited, or whose probe has run 15
+s, ends the VM: a hung view first has its FUSE connection aborted through
+`/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted; `doctor`
+warns when it is not) and is killed, since a thread blocked on it, qemu's
+included, cannot die until it goes. Then a force stop through `lima.stop`. The
+reason lands in `share/<sandbox>/stopped` before the stop, so the session whose
+shell ends with the VM prints it, and the next `start` prints it again and
+clears it. A `start` that finds the VM running with its view gone, which can
+only happen while no helper watched, stops the VM and boots it fresh, since qemu
+holds the dead mount and no new view would reach the guest.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches

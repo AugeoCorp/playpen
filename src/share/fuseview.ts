@@ -1,10 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, unlink } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
 import { capture } from "../sh.ts";
 import { sleep } from "../time.ts";
 import { fuseviewBinary } from "./build.ts";
+import { mountAt } from "./mountinfo.ts";
 import {
 	readViewRecord,
 	type View,
@@ -21,6 +23,9 @@ import {
 /** How long a view gets to unmount on SIGTERM, and then to die on SIGKILL. */
 const STOP_WINDOW_MS = 10_000;
 
+/** fusectl's mountpoint: one directory per FUSE connection, named by minor. */
+export const FUSE_CONNECTIONS = "/sys/fs/fuse/connections";
+
 export async function startView(
 	sandbox: string,
 	project: string,
@@ -28,6 +33,7 @@ export async function startView(
 ): Promise<View> {
 	const binary = await fuseviewBinary();
 	const paths = viewPaths(sandbox);
+	await unmountLeftover(paths.mount);
 	await mkdir(paths.mount, { recursive: true, mode: 0o700 });
 	// Detached and its own process group, so it outlives a helper that is
 	// killed, as the VM does; the next helper adopts it. Its stderr is the
@@ -39,7 +45,14 @@ export async function startView(
 	await mounted(child);
 	const identity = child.pid === undefined ? null : await owner(child.pid);
 	if (identity === null) throw new Error("fuseview exited once it was mounted");
-	const record = { ...identity, masked: [...masked] };
+	const mount = await mountAt(paths.mount);
+	if (mount === undefined) {
+		child.kill();
+		throw new Error(
+			`fuseview said ready, but nothing is mounted at ${paths.mount}`,
+		);
+	}
+	const record = { ...identity, masked: [...masked], connection: mount.minor };
 	await writeViewRecord(sandbox, record);
 	return viewOf(sandbox, record);
 }
@@ -80,23 +93,49 @@ function viewOf(sandbox: string, record: ViewRecord): View {
 	return {
 		path: viewPaths(sandbox).mount,
 		masked: record.masked,
+		alive: () => isLive(record),
+		probe: async () => {
+			await capture("stat", ["--file-system", viewPaths(sandbox).mount]);
+		},
+		kill: () => kill(record),
 		stop: () => stop(sandbox, record),
 	};
 }
 
 /**
- * SIGTERM unmounts the view. One that has not gone in time is killed, which
- * leaves its mount behind disconnected, and that is unmounted here so the
- * next view can mount at the same place.
+ * fusectl is not always mounted; without it the kill alone has to free what
+ * waits on the view.
  */
+async function kill(record: ViewRecord): Promise<void> {
+	if ((await mountAt(FUSE_CONNECTIONS)) === undefined) {
+		console.error(
+			`${FUSE_CONNECTIONS} is not mounted, so the view is killed without aborting its connection`,
+		);
+	} else {
+		const abort = join(FUSE_CONNECTIONS, String(record.connection), "abort");
+		await writeFile(abort, "1").catch((err: unknown) =>
+			console.error(`cannot abort the view's connection: ${err}`),
+		);
+	}
+	await signalled(record, "SIGKILL");
+}
+
+/** SIGTERM unmounts the view. One that has not gone in time is killed. */
 async function stop(sandbox: string, record: ViewRecord): Promise<void> {
 	const paths = viewPaths(sandbox);
-	if (!(await signalled(record, "SIGTERM"))) {
-		await signalled(record, "SIGKILL");
-		const lazy = await capture("fusermount3", ["-u", "-z", paths.mount]);
-		if (lazy.code !== 0) console.error(lazy.stderr.trim());
-	}
+	if (!(await signalled(record, "SIGTERM"))) await signalled(record, "SIGKILL");
+	await unmountLeftover(paths.mount);
 	await unlink(paths.record).catch(() => {});
+}
+
+/**
+ * A view that was killed, or died, leaves its mount behind disconnected. It is
+ * unmounted so the next view can mount at the same place.
+ */
+async function unmountLeftover(mountpoint: string): Promise<void> {
+	if ((await mountAt(mountpoint)) === undefined) return;
+	const lazy = await capture("fusermount3", ["-u", "-z", mountpoint]);
+	if (lazy.code !== 0) console.error(lazy.stderr.trim());
 }
 
 /** Whether the view was gone, or went within the window after `signal`. */

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	access,
 	chmod,
 	mkdir,
 	mkdtemp,
@@ -22,13 +23,39 @@ mock.module("./build.ts", {
 	exports: { fuseviewBinary: async () => binary },
 });
 
+/**
+ * The fake mounts nothing, so it leaves a `mounted` file beside itself while
+ * it would hold the mount, as connection 42. fusectl is never mounted here.
+ */
+mock.module("./mountinfo.ts", {
+	// @ts-expect-error @types/node still types this as `namedExports`, which the
+	// runtime has deprecated. Delete this line once the types catch up.
+	exports: {
+		async mountAt(path: string) {
+			const marker = join(dirname(binary), "mounted");
+			const held = await access(marker).then(
+				() => true,
+				() => false,
+			);
+			return held && path.endsWith("/mount") ? { minor: 42 } : undefined;
+		},
+	},
+});
+
 const { liveView, startView } = await import("./fuseview.ts");
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
 const SERVES = `#!/bin/sh
 echo "$@" > "$(dirname "$0")/args"
-trap 'exit 0' TERM
+touch "$(dirname "$0")/mounted"
+trap 'rm "$(dirname "$0")/mounted"; exit 0' TERM
+echo ready
+while :; do sleep 0.05; done
+`;
+
+/** Says it is mounted without mounting anything. */
+const LIES = `#!/bin/sh
 echo ready
 while :; do sleep 0.05; done
 `;
@@ -90,6 +117,27 @@ describe("fuseview", () => {
 				const running = await liveView(SANDBOX);
 				assert.deepEqual(running?.masked, [".env", "secrets"]);
 			});
+
+			it("records the view's FUSE connection, for aborting it", async () => {
+				assert.equal((await readViewRecord(SANDBOX))?.connection, 42);
+			});
+		});
+
+		describe("when fuseview says ready with nothing mounted", () => {
+			beforeEach(async () => {
+				await fake(LIES);
+			});
+
+			it("rejects, naming the empty mountpoint", async () => {
+				await assert.rejects(startView(SANDBOX, "/home/me/api", [".env"]), {
+					message: `fuseview said ready, but nothing is mounted at ${mountpoint()}`,
+				});
+			});
+
+			it("records no view", async () => {
+				await startView(SANDBOX, "/home/me/api", [".env"]).catch(() => {});
+				assert.equal(await liveView(SANDBOX), undefined);
+			});
 		});
 
 		describe("when fuseview exits before it is mounted", () => {
@@ -131,6 +179,27 @@ describe("fuseview", () => {
 		});
 	});
 
+	describe("kill()", () => {
+		let view: View;
+
+		beforeEach(async () => {
+			await fake(SERVES);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+		});
+
+		describe("with the view stopped by SIGSTOP", () => {
+			beforeEach(async () => {
+				const record = await readViewRecord(SANDBOX);
+				process.kill(record?.pid ?? 0, "SIGSTOP");
+			});
+
+			it("ends the view's process", async () => {
+				await view.kill();
+				assert.equal(await view.alive(), false);
+			});
+		});
+	});
+
 	describe("liveView()", () => {
 		describe("without a view ever started", () => {
 			it("finds none", async () => {
@@ -146,6 +215,7 @@ describe("fuseview", () => {
 					start: "1",
 					boot: "an earlier boot",
 					masked: [".env"],
+					connection: 42,
 				});
 			});
 

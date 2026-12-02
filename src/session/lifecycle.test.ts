@@ -105,8 +105,10 @@ mock.module("../lima/client.ts", {
 		],
 		get: async (name: string) =>
 			exists ? { name, status, memory: instanceMemory } : null,
-		stop: async () => {
-			calls.push("stop");
+		stop: async (_name: string, force = false) => {
+			calls.push(force ? "force stop" : "stop");
+			status = "Stopped";
+			fenced = false;
 		},
 		remove: async () => {
 			calls.push("delete the VM");
@@ -296,7 +298,7 @@ async function viewRunningWith(sb: Sandbox, masked: string[]): Promise<void> {
 	await mkdir(shareDirOf(sb), { recursive: true });
 	await writeFile(
 		join(shareDirOf(sb), "view.json"),
-		JSON.stringify({ ...(await owner(1)), masked }),
+		JSON.stringify({ ...(await owner(1)), masked, connection: 42 }),
 		"utf8",
 	);
 }
@@ -654,8 +656,9 @@ test("setup is skipped when the masks it would install under failed", async (t) 
 });
 
 test("a sandbox already running behind its gatekeeper is not started again", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
+	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
+	await viewRunningWith(sb, ["node_modules"]);
 	calls.length = 0;
 	await run();
 	assert.deepEqual(calls, [
@@ -768,9 +771,55 @@ test("a rebuild offered to a sandbox with the history mount says nothing about h
 	assert.equal(asked.length, 1, "no rebuild was offered");
 });
 
-test("a sandbox running with no gatekeeper gets one back", async (t) => {
+test("a running sandbox whose masking view is gone is force stopped first, then started fresh", async (t) => {
 	const { run } = await sandboxFor(t, BOTH);
 	await run();
+	calls.length = 0;
+	fenceState = "sealed-no-gatekeeper";
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(calls.slice(0, 2), [
+		"force stop",
+		"start behind the gatekeeper",
+	]);
+});
+
+test("a running sandbox whose masking view is gone says why it restarts", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a start says why the helper stopped the VM, once", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	await mkdir(shareDirOf(sb), { recursive: true });
+	await writeFile(
+		join(shareDirOf(sb), "stopped"),
+		"playpen stopped the VM: the masking view exited\n",
+	);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.deepEqual(
+		lines.filter((line) => line.startsWith("playpen stopped")),
+		["playpen stopped the VM: the masking view exited"],
+	);
+});
+
+test("a sandbox running with no gatekeeper gets one back", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await viewRunningWith(sb, ["node_modules"]);
 	calls.length = 0;
 	fenceState = "sealed-no-gatekeeper";
 	await run();
@@ -798,8 +847,9 @@ test("a sandbox whose guest cannot reach the gatekeeper is started, with a warni
 });
 
 test("a sandbox already running without egress warns again instead of restarting it", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
+	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
+	await viewRunningWith(sb, ["node_modules"]);
 	calls.length = 0;
 	helperEgress = false;
 	fenceState = "sealed-no-egress";
@@ -962,6 +1012,26 @@ test("a guest port nothing could listen on is named in a warning, and the sandbo
 	assert.ok(
 		calls.includes("start behind the gatekeeper"),
 		`expected the sandbox to be started anyway, got ${calls.join(", ")}`,
+	);
+});
+
+test("a session whose VM the helper stopped says why when its shell returns", async (t) => {
+	const { sb } = await sandboxFor(t, NO_MASKS);
+	const { attached } = await import("./lifecycle.ts");
+	const said = t.mock.method(console, "error", () => {});
+	await attached(sb as never, false, async () => {
+		await mkdir(shareDirOf(sb), { recursive: true });
+		await writeFile(
+			join(shareDirOf(sb), "stopped"),
+			"playpen stopped the VM: the masking view stopped responding\n",
+		);
+	});
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"playpen stopped the VM: the masking view stopped responding",
+		),
+		lines.join("\n"),
 	);
 });
 

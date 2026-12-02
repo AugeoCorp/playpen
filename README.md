@@ -112,6 +112,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   gains its first mask or loses its last is offered a rebuild, as is every
   sandbox masked before the view existed, once. A different set of masked paths
   takes effect when the VM next boots: `playpen stop && playpen start`.
+- If the view exits or stops responding, playpen force-stops the VM, since the
+  guest has no project without it, and says why when the session's shell returns
+  and again at the next `start`.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

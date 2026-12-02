@@ -17,7 +17,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
-| masks the guest cannot read: FUSE view in `filter/`                | wired; not supervised  |
+| masks the guest cannot read: FUSE view in `filter/`                | wired and supervised   |
 
 ## Known problems
 
@@ -254,10 +254,18 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
       the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
-- [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
-      the VM and say why. Until then a view that dies leaves the guest's share
-      failing with I/O errors (nothing leaks), and one that hangs hangs the
-      guest until `playpen stop`.
+- [x] Supervision: on each pass while the VM is up, the helper checks that
+      `fuseview` still runs and probes the mount with `stat --file-system` in a
+      child process, one at a time. A view that exited, or whose probe has run
+      15 s, stops the VM: a hung one has its FUSE connection aborted through
+      fusectl (the minor recorded from mountinfo when it mounted) and is killed
+      first, since what blocks on it cannot die until it goes. The stop is a
+      force stop through `lima.stop`. The reason goes in
+      `<data>/share/<sandbox>/stopped`, said when the session's shell returns
+      and by the next `start`, which clears it. A `start` that finds a running
+      VM whose view is gone stops it and boots it fresh. `doctor` warns when
+      fusectl is not mounted. A view that hangs while no helper runs is not
+      watched until the next `start`; the guest waits on it, and nothing leaks.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

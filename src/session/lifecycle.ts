@@ -19,7 +19,12 @@ import {
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
 import { liveView } from "../share/platform.ts";
-import { viewPaths, writeViewRequest } from "../share/view.ts";
+import {
+	readStopReason,
+	viewPaths,
+	writeStopReason,
+	writeViewRequest,
+} from "../share/view.ts";
 import * as history from "./history.ts";
 import { instanceName, sandboxName } from "./identity.ts";
 import * as leases from "./leases.ts";
@@ -551,6 +556,8 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
+	await sayWhyStopped(sb);
+	await writeStopReason(sb.sandbox, undefined);
 	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
@@ -574,9 +581,10 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
-			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
-			await applyMemory(existing, template.memory);
-			await warnMasksNotInView(sb, existing, template.masks);
+			const instance = await stopWithoutView(sb, existing);
+			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
+			await applyMemory(instance, template.memory);
+			await warnMasksNotInView(sb, instance, template.masks);
 			// In every other state, including a sandbox that is already up: a
 			// stopped VM is started, one that survived its helper gets another
 			// gatekeeper, and a running one has its policy rewritten, which is
@@ -651,6 +659,32 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	return { created: true, setupOk, setup: current.setup };
 }
 
+/** Why the network helper stopped the VM, if it did. */
+async function sayWhyStopped(sb: Sandbox): Promise<void> {
+	const reason = await readStopReason(sb.sandbox);
+	if (reason !== undefined) console.error(reason);
+}
+
+/**
+ * A running VM whose view is gone shares a dead mount, and qemu holds it, so
+ * no new view can reach the guest: the VM is stopped, and this start boots it
+ * fresh. A live helper does this itself; this is a view that went while no
+ * helper watched. A force stop, as the helper's is: the guest's share is gone
+ * already.
+ */
+async function stopWithoutView(
+	sb: Sandbox,
+	instance: lima.Instance,
+): Promise<lima.Instance> {
+	if (!lima.isRunning(instance) || !(await sharesView(sb))) return instance;
+	if ((await liveView(sb.sandbox)) !== undefined) return instance;
+	console.error(
+		`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
+	);
+	await lima.stop(sb.instance, true);
+	return { ...instance, status: "Stopped" };
+}
+
 /**
  * Masks failed, so the paths setup would write to are still the host's. Running
  * an install now would replace the host's contents with the guest's build of
@@ -701,6 +735,7 @@ export async function attached<T>(
 	try {
 		return await fn(running);
 	} finally {
+		await sayWhyStopped(sb);
 		await release(sb, owner, stopAfter);
 	}
 }
