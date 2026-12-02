@@ -19,7 +19,7 @@ import {
 } from "./projectconfig.ts";
 
 export type TrustState =
-	/** No config file in the project. Nothing to decide. */
+	/** No config file in the project, and none approved. Nothing to decide. */
 	| "absent"
 	/** The graph matches what you approved. Import it without asking. */
 	| "trusted"
@@ -60,13 +60,18 @@ function snapshotDir(sandbox: string): string {
 	return join(trustDir(), sandbox);
 }
 
-async function readRecord(sandbox: string): Promise<TrustRecord | null> {
+/** `"unusable"` when a record is there but cannot be read or parsed. */
+async function readRecord(
+	sandbox: string,
+): Promise<TrustRecord | "unusable" | undefined> {
 	try {
 		return trustRecord.parse(
 			JSON.parse(await readFile(recordPath(sandbox), "utf8")),
 		);
-	} catch {
-		return null;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? undefined
+			: "unusable";
 	}
 }
 
@@ -128,14 +133,17 @@ export function escapeUnshowable(text: string): string {
 const ESCAPES_WARNING =
 	"  warning: invisible or control characters are shown above as escapes like \\u{1b}";
 
+/** A file with no contents is gone, and shows as a diff against nothing. */
+type ShownFile = Pick<GraphFile, "rel"> & Partial<GraphFile>;
+
 /** Names and contents come from a directory the guest can write. */
 async function preview(
 	sandbox: string,
-	graph: ConfigGraph,
+	files: readonly ShownFile[],
 	approved: Record<string, string> | undefined,
 ): Promise<string> {
 	const sections = await Promise.all(
-		graph.files.map(async (file) => {
+		files.map(async (file) => {
 			const approvedHash = approved?.[file.rel];
 			const marked =
 				approvedHash === file.hash
@@ -146,7 +154,7 @@ async function preview(
 					? "new"
 					: approvedHash === file.hash
 						? "unchanged"
-						: marked.every((line) => line.startsWith("  "))
+						: marked.length > 0 && marked.every((line) => line.startsWith("  "))
 							? "changed only in line endings"
 							: "changed";
 			return [
@@ -173,7 +181,7 @@ async function preview(
  */
 async function markedLines(
 	sandbox: string,
-	file: GraphFile,
+	file: ShownFile,
 	approvedHash: string | undefined,
 ): Promise<string[]> {
 	const approved = await readFile(
@@ -184,7 +192,7 @@ async function markedLines(
 		approved !== undefined && sha256(approved) === approvedHash
 			? linesOf(approved)
 			: [],
-		linesOf(file.contents),
+		file.contents === undefined ? [] : linesOf(file.contents),
 	);
 }
 
@@ -202,17 +210,14 @@ function linesOf(contents: string): string[] {
 
 export interface TrustedConfig extends ConfigResult {
 	state: TrustState;
-	/** False when a config exists but was not executed, so masks are missing. */
-	loaded: boolean;
 }
 
 /**
  * Load the project config, but only after its import graph has been approved.
  *
- * Fails closed in both directions that matter: without a TTY there is nobody to
- * ask, so the config is not executed; and declining leaves the sandbox unmasked
- * rather than aborting, because masks are a performance feature and losing them
- * is a degraded run, not a broken one.
+ * Without a TTY there is nobody to ask, so the config is not executed, and
+ * declining does the same; `error` says which. An approved config that is gone
+ * is asked about the same way, and approving its removal forgets the approval.
  */
 export async function loadTrustedConfig(
 	projectDir: string,
@@ -231,11 +236,40 @@ export async function loadTrustedConfig(
 		rejectedNetwork: [],
 		legacyIgnore,
 		state,
-		loaded: false,
 		...(error === undefined ? {} : { error }),
 	});
 
-	if (name === null) return skipped("absent");
+	const record = await readRecord(sandbox);
+	if (name === null) {
+		if (record === undefined) return skipped("absent");
+		// An unusable record still says something was approved, but not what.
+		const gone = record === "unusable" ? "config" : record.file;
+		if (!process.stdin.isTTY)
+			return skipped(
+				"changed",
+				`the approved ${gone} is gone, and approval needs a terminal; run playpen start in one first`,
+			);
+		console.error("");
+		console.error(`the ${gone} approved for this sandbox is gone.`);
+		console.error(
+			`  a process inside the sandbox can delete it; without it, none of its settings apply.`,
+		);
+		if (record !== "unusable") {
+			console.error("");
+			console.error(
+				await preview(sandbox, [{ rel: record.file }], record.files),
+			);
+		}
+		console.error("");
+		if (!(await confirm(`  start without the approved ${gone}? [y/N] `)))
+			return skipped(
+				"changed",
+				`the approved ${gone} is gone and starting without it was declined; run playpen start again and approve it`,
+			);
+		await rm(recordPath(sandbox), { force: true });
+		await rm(snapshotDir(sandbox), { recursive: true, force: true });
+		return skipped("changed");
+	}
 
 	let graph: ConfigGraph;
 	try {
@@ -247,18 +281,16 @@ export async function loadTrustedConfig(
 		);
 	}
 
-	const record = await readRecord(sandbox);
-	const pinned = record?.file === name ? record.hash : null;
-	const state = decideTrust(pinned, graph.hash);
+	const approved =
+		record !== "unusable" && record?.file === name ? record : undefined;
+	const state = decideTrust(approved?.hash ?? null, graph.hash);
 
 	if (state !== "trusted") {
 		if (!process.stdin.isTTY) {
-			console.error(
-				`warning: ${name} is ${state === "changed" ? "changed since you approved it" : "not yet approved"}, and there is no terminal to ask.`,
+			return skipped(
+				state,
+				`it ${state === "changed" ? "has changed since you approved it" : "is not yet approved"}, and approval needs a terminal; run playpen start in one first`,
 			);
-			console.error(`  not executing it; this sandbox will run unmasked.`);
-			console.error(`  approve it with an interactive: playpen start`);
-			return skipped(state);
 		}
 
 		const count = graph.files.length;
@@ -290,25 +322,20 @@ export async function loadTrustedConfig(
 			`  ${count === 1 ? "1 file" : `${count} files`} will be executed:`,
 		);
 		console.error("");
-		console.error(
-			await preview(
-				sandbox,
-				graph,
-				pinned === null ? undefined : record?.files,
-			),
-		);
+		console.error(await preview(sandbox, graph.files, approved?.files));
 		console.error("");
 
 		const ok = await confirm(`  execute ${name} on the host? [y/N] `);
-		if (!ok) {
-			console.error(`  declined; continuing unmasked.`);
-			return skipped(state);
-		}
+		if (!ok)
+			return skipped(
+				state,
+				"its approval was declined; run playpen start again and approve it",
+			);
 		await pinConfig(sandbox, graph);
 	}
 
 	const entry = await snapshot(sandbox, graph);
-	return { ...(await importConfig(entry)), legacyIgnore, state, loaded: true };
+	return { ...(await importConfig(entry)), legacyIgnore, state };
 }
 
 const mountRecord = z.object({ paths: z.array(z.string()) });

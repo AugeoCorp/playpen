@@ -69,16 +69,12 @@ async function loadConfig(sb: Sandbox): Promise<{
 		rejectedNetwork,
 		error,
 		legacyIgnore,
-		loaded,
 	} = await loadTrustedConfig(sb.cwd, sb.sandbox);
-	if (error) {
-		console.error(
-			`warning: ${CONFIG_FILE} not loaded (${escapeUnshowable(error)})`,
+	// Starting anyway would silently drop every setting the config names.
+	if (error !== undefined)
+		throw new Error(
+			`${CONFIG_FILE} not loaded (${escapeUnshowable(error)}); start refused`,
 		);
-		console.error(
-			`  continuing with no masks and no setup; everything is shared over 9p.`,
-		);
-	}
 	if (legacyIgnore) {
 		console.error(
 			`warning: ${LEGACY_IGNORE_FILE} is no longer read. Move its entries to`,
@@ -122,9 +118,7 @@ async function loadConfig(sb: Sandbox): Promise<{
 	for (const { env, hosts } of network.secrets) {
 		console.error(`naming ${env} for ${hosts.join(", ")} (not injected yet)`);
 	}
-	// An unloaded config names nothing, and approving nothing would forget
-	// every path approved before.
-	const mounts = loaded ? await grantMounts(sb, requested) : [];
+	const mounts = await grantMounts(sb, requested);
 	if (mounts.length > 0) {
 		console.error(
 			`mounting read-only: ${mounts.map(escapeUnshowable).join(", ")}`,

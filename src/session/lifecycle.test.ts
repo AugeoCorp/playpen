@@ -143,6 +143,14 @@ mock.module("../lima/client.ts", {
 	},
 });
 
+function withTerminal(t: TestContext, terminal: boolean): void {
+	const tty = process.stdin.isTTY;
+	process.stdin.isTTY = terminal;
+	t.after(() => {
+		process.stdin.isTTY = tty;
+	});
+}
+
 function guestStep(script: string): string {
 	if (script.includes('"$HOME/.claude"')) return "ready ~/.claude";
 	if (script.includes("mount --bind")) return "apply masks";
@@ -151,13 +159,14 @@ function guestStep(script: string): string {
 
 async function sandboxFor(
 	t: TestContext,
-	config: string,
+	config: string | undefined,
 ): Promise<{ sb: Sandbox; run: () => Promise<unknown> }> {
 	const root = await mkdtemp(join(tmpdir(), "playpen-lifecycle-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const project = join(root, "project");
 	await mkdir(project, { recursive: true });
-	await writeFile(join(project, "playpen.config.js"), config, "utf8");
+	if (config !== undefined)
+		await writeFile(join(project, "playpen.config.js"), config, "utf8");
 
 	const before = {
 		xdg: process.env.XDG_DATA_HOME,
@@ -192,10 +201,11 @@ async function sandboxFor(
 
 	const sb = await identify(project);
 	// Approved up front; the trust prompt is not what these test.
-	await pinConfig(
-		sb.sandbox,
-		await readConfigGraph(project, "playpen.config.js"),
-	);
+	if (config !== undefined)
+		await pinConfig(
+			sb.sandbox,
+			await readConfigGraph(project, "playpen.config.js"),
+		);
 	return { sb, run: () => ensureRunning(sb) };
 }
 
@@ -762,37 +772,147 @@ test("each secret is reported by name and hosts, and its value stays out of the 
 	);
 });
 
-test("a bad secret fails the config load, so the sandbox starts with no project policy", async (t) => {
+test("a config that fails to load refuses the start, saying why, before anything is built", async (t) => {
 	const { run } = await sandboxFor(
 		t,
-		'export default { network: { allow: ["example.com"], secrets: [{ env: "gh_token", hosts: ["github.com"] }] } };',
+		'export default { network: { secrets: [{ env: "gh_token", hosts: ["github.com"] }] } };',
 	);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
-	assert.match(
-		lines,
-		/`network\.secrets\[0\]\.env` must be an environment variable name/,
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(
+		run(),
+		/`network\.secrets\[0\]\.env` must be an environment variable name.*start refused/,
 	);
-	assert.deepEqual(fencedWith?.secrets, []);
-	assert.equal(fencedWith?.allow.includes("example.com"), false);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
 });
 
-test("a config that cannot be loaded is reported with the invisible characters in its import paths escaped", async (t) => {
+test("an approved config that throws with no message refuses the start, before anything is built", async (t) => {
+	const { run } = await sandboxFor(t, 'throw new Error("");');
+	await assert.rejects(run(), /not loaded \(\); start refused/);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
+});
+
+test("a changed config with no terminal to approve it on refuses the start, before anything is built", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
+	withTerminal(t, false);
+	await assert.rejects(
+		run(),
+		/it has changed since you approved it, and approval needs a terminal.*start refused/,
+	);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
+});
+
+test("a running sandbox whose config changed, with no terminal, is refused and left running", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
+	withTerminal(t, false);
+	await assert.rejects(run(), /approval needs a terminal.*start refused/);
+	assert.equal(status, "Running");
+	assert.deepEqual(calls, []);
+});
+
+test("a changed config whose approval is declined refuses the start, before anything is built", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
+	withTerminal(t, true);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(
+		run(),
+		/approval was declined; run playpen start again and approve it.*start refused/,
+	);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
+});
+
+test("an approved config that is gone, with no terminal, refuses the start, before anything is built", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, false);
+	await assert.rejects(
+		run(),
+		/the approved playpen\.config\.js is gone, and approval needs a terminal.*start refused/,
+	);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
+});
+
+test("an approved config that is gone, declined, refuses the start, before anything is built", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, true);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(
+		run(),
+		/the approved playpen\.config\.js is gone and starting without it was declined.*start refused/,
+	);
+	assert.equal(exists, false);
+	assert.deepEqual(calls, []);
+});
+
+test("an approved config that is gone shows as a diff against nothing, every approved line removed", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	const writeTheSnapshot = run;
+	await writeTheSnapshot();
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, true);
+	const said = t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), /starting without it was declined/);
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(lines.includes(`  ── playpen.config.js (changed)\n  │ - ${BOTH}`));
+});
+
+test("an approved config that is gone, with no snapshot of it, is asked about with no lines, and can be approved", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, true);
+	answer = true;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(lines.includes("  ── playpen.config.js (changed)"));
+});
+
+test("approving the removal of an approved config forgets the approval and starts with no config", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	const writeTheSnapshot = run;
+	await writeTheSnapshot();
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, true);
+	answer = true;
+	t.mock.method(console, "error", () => {});
+	await run();
+	asked.length = 0;
+	process.stdin.isTTY = false;
+	await run();
+	assert.deepEqual(asked, []);
+});
+
+test("a load error's control characters reach the refusal escaped", async (t) => {
+	const { run } = await sandboxFor(t, 'throw new Error("\\u001b[2J");');
+	await assert.rejects(run(), /not loaded \(\\u\{1b\}\[2J\); start refused/);
+});
+
+test("a project that never had a config starts", async (t) => {
+	const { run } = await sandboxFor(t, undefined);
+	await run();
+	assert.deepEqual(calls, ["start behind the gatekeeper", "ready ~/.claude"]);
+});
+
+test("a config that cannot be loaded is refused with the invisible characters in its import paths escaped", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await writeFile(
 		join(sb.cwd, "playpen.config.js"),
 		'import "../\u202eevil.js"; export default {};',
 		"utf8",
 	);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls
-		.map((call) => String(call.arguments[0]))
-		.join("\n");
-	assert.match(
-		lines,
-		/not loaded \(.*"\.\.\/\\u\{202e\}evil\.js", which is outside/,
+	await assert.rejects(
+		run(),
+		/not loaded \(.*"\.\.\/\\u\{202e\}evil\.js", which is outside.*start refused/,
 	);
 });
 

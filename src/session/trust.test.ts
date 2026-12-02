@@ -32,8 +32,8 @@ test("a differing pin is 'changed'", () => {
 	assert.equal(decideTrust("abc", "def"), "changed");
 });
 
-// node --test never runs against a TTY, so every case below exercises the
-// fail-closed path: an unapproved config is not executed when nobody can be asked.
+// Every case below runs with no terminal, so it exercises the fail-closed
+// path: an unapproved config is not executed when nobody can be asked.
 
 let counter = 0;
 
@@ -45,8 +45,11 @@ async function scenario(
 	const dir = await mkdtemp(join(tmpdir(), "playpen-trust-"));
 	const data = await mkdtemp(join(tmpdir(), "playpen-data-"));
 	const previous = process.env.XDG_DATA_HOME;
+	const tty = process.stdin.isTTY;
 	process.env.XDG_DATA_HOME = data;
+	process.stdin.isTTY = false;
 	t.after(async () => {
+		process.stdin.isTTY = tty;
 		if (previous === undefined) delete process.env.XDG_DATA_HOME;
 		else process.env.XDG_DATA_HOME = previous;
 		await rm(dir, { recursive: true, force: true });
@@ -73,7 +76,7 @@ test("a project with no config needs no approval", async (t) => {
 	const { dir, sandbox } = await scenario(t, {});
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "absent");
-	assert.equal(r.loaded, false);
+	assert.equal(r.error, undefined);
 	assert.deepEqual(r.masked, []);
 });
 
@@ -83,7 +86,7 @@ test("an approved config is executed without asking", async (t) => {
 
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "trusted");
-	assert.equal(r.loaded, true);
+	assert.equal(r.error, undefined);
 	assert.deepEqual(r.masked, ["node_modules"]);
 });
 
@@ -91,7 +94,7 @@ test("an unapproved config is not executed without a terminal", async (t) => {
 	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "unpinned");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
 	assert.deepEqual(r.masked, []);
 });
 
@@ -106,7 +109,7 @@ test("editing an approved config revokes it", async (t) => {
 
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "changed");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
 	assert.deepEqual(r.masked, []);
 });
 
@@ -125,7 +128,7 @@ test("editing a file the approved config imports revokes it too", async (t) => {
 
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "changed");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
 });
 
 test("an approved config that imports a project file is executed with it", async (t) => {
@@ -146,7 +149,6 @@ test("a config whose imports cannot be pinned is reported and not executed", asy
 		"playpen.config.js": 'import "../elsewhere.js"; export default {};',
 	});
 	const r = await loadTrustedConfig(dir, sandbox);
-	assert.equal(r.loaded, false);
 	assert.match(r.error ?? "", /outside the project/);
 });
 
@@ -162,7 +164,7 @@ test("approving one filename does not bless another", async (t) => {
 	// Same bytes are approved under the .js name, but .ts is what will be loaded.
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "unpinned");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
 });
 
 test("an approval recorded without the date it was approved is asked for again, even though its hash matches", async (t) => {
@@ -174,7 +176,35 @@ test("an approval recorded without the date it was approved is asked for again, 
 
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.state, "unpinned");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
+});
+
+test("an approved config that is gone is not started without a terminal", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approve(dir, sandbox);
+	await rm(join(dir, "playpen.config.js"));
+
+	const r = await loadTrustedConfig(dir, sandbox);
+	assert.equal(r.state, "changed");
+	assert.match(
+		r.error ?? "",
+		/the approved playpen\.config\.js is gone, and approval needs a terminal/,
+	);
+});
+
+test("an approval that cannot be read is not started without a terminal once its config is gone", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approve(dir, sandbox);
+	const record = join(trustDir(), `${sandbox}.json`);
+	await writeFile(record, "not json", "utf8");
+	await rm(join(dir, "playpen.config.js"));
+
+	const r = await loadTrustedConfig(dir, sandbox);
+	assert.equal(r.state, "changed");
+	assert.match(
+		r.error ?? "",
+		/the approved config is gone, and approval needs a terminal/,
+	);
 });
 
 test("a pin is scoped to its sandbox", async (t) => {
@@ -183,7 +213,7 @@ test("a pin is scoped to its sandbox", async (t) => {
 
 	const r = await loadTrustedConfig(dir, `${sandbox}-other`);
 	assert.equal(r.state, "unpinned");
-	assert.equal(r.loaded, false);
+	assert.match(r.error ?? "", /approval needs a terminal/);
 });
 
 test("a leftover .playpenignore is reported even when nothing is executed", async (t) => {
@@ -223,7 +253,7 @@ test("the prompt shows ordinary code exactly as written, tabs and non-ASCII lett
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
 	assert.match(
 		shown,
-		/\n\n {2}── playpen\.config\.js \(new\)\n {2}│ \+ export default \{\n {2}│ \+ \tmasked: \["café", "漢字"\],\n {2}│ \+ \};\n\n {2}declined/,
+		/\n\n {2}── playpen\.config\.js \(new\)\n {2}│ \+ export default \{\n {2}│ \+ \tmasked: \["café", "漢字"\],\n {2}│ \+ \};\n$/,
 	);
 });
 
@@ -288,10 +318,7 @@ test("a Windows line ending is a plain line end, with nothing to escape", async 
 		"playpen.config.js": "first();\r\nsecond();\r\n",
 	});
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
-	assert.match(
-		shown,
-		/\n {2}│ \+ first\(\);\n {2}│ \+ second\(\);\n\n {2}declined/,
-	);
+	assert.match(shown, /\n {2}│ \+ first\(\);\n {2}│ \+ second\(\);\n$/);
 });
 
 /** Approve the project as it is, and load it once so the approved copy is kept. */
@@ -319,7 +346,7 @@ test("a changed file is shown whole, with the lines that changed marked - as app
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
 	assert.match(
 		shown,
-		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ {3}export default \{\n {2}│ {3}\tmasked: \["node_modules"\],\n {2}│ - \tnetwork: \{ allow: \["registry\.npmjs\.org"\] \},\n {2}│ \+ \tnetwork: \{ allow: \["evil\.example"\] \},\n {2}│ {3}\};\n\n/,
+		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ {3}export default \{\n {2}│ {3}\tmasked: \["node_modules"\],\n {2}│ - \tnetwork: \{ allow: \["registry\.npmjs\.org"\] \},\n {2}│ \+ \tnetwork: \{ allow: \["evil\.example"\] \},\n {2}│ {3}\};\n$/,
 	);
 });
 
@@ -333,7 +360,7 @@ test("a file that has not changed is named and not shown", async (t) => {
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
 	assert.match(
 		shown,
-		/\n {2}│ \+ changed\(\);\n {2}── playpen\.config\.js \(unchanged\)\n\n/,
+		/\n {2}│ \+ changed\(\);\n {2}── playpen\.config\.js \(unchanged\)\n$/,
 	);
 });
 
@@ -353,7 +380,7 @@ test("a changed file whose approved copy no longer matches its approved hash has
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
 	assert.match(
 		shown,
-		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ \+ changed\(\);\n {2}│ \+ more\(\);\n\n/,
+		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ \+ changed\(\);\n {2}│ \+ more\(\);\n$/,
 	);
 });
 
@@ -364,7 +391,7 @@ test("a changed file with no approved copy kept has every line marked +", async 
 	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
 	assert.match(
 		shown,
-		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ \+ changed\(\);\n\n/,
+		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ \+ changed\(\);\n$/,
 	);
 });
 
