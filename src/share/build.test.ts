@@ -26,7 +26,7 @@ import {
  * test says so, so no test needs a Go toolchain or the network.
  */
 const FAKE_GO = `#!/bin/sh
-echo "$PWD $*" >> "$FAKE_GO_LOG"
+echo "$PWD CGO_ENABLED=$CGO_ENABLED $*" >> "$FAKE_GO_LOG"
 [ "$FAKE_GO_FAILS" = 1 ] && exit 1
 while [ "$1" != -o ]; do shift; done
 echo built > "$2"
@@ -118,11 +118,16 @@ describe("build", () => {
 
 			it("builds from filter/, with the go on PATH", async () => {
 				const filter = new URL("../../filter", import.meta.url).pathname;
-				const [cwd, ...args] = (await readFile(builds, "utf8"))
-					.trim()
-					.split(" ");
+				const [cwd] = (await readFile(builds, "utf8")).split(" ");
 				assert.equal(cwd, filter);
-				assert.deepEqual([args[0], args.at(-1)], ["build", "./cmd/fuseview"]);
+			});
+
+			it("builds statically, without build paths or a VCS stamp, as the release does", async () => {
+				const build = (await readFile(builds, "utf8")).trim();
+				assert.match(
+					build,
+					/ CGO_ENABLED=0 build -trimpath -buildvcs=false -ldflags=-s -w -o \S+ \.\/cmd\/fuseview$/,
+				);
 			});
 		});
 

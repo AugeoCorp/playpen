@@ -91,6 +91,28 @@ export async function releaseUnavailable(
 }
 
 /**
+ * The one recipe for `fuseview`: a local build, and the release workflow's,
+ * which runs this. The same source and Go give the same bytes: static, with no
+ * build paths and no VCS stamp, which also asks git about the checkout and
+ * fails when it belongs to another user. Resolves with go's exit code.
+ */
+export function buildFuseview(output: string): Promise<number> {
+	return attach(
+		"go",
+		[
+			"build",
+			"-trimpath",
+			"-buildvcs=false",
+			"-ldflags=-s -w",
+			"-o",
+			output,
+			"./cmd/fuseview",
+		],
+		{ cwd: FILTER_DIR, env: { ...process.env, CGO_ENABLED: "0" } },
+	);
+}
+
+/**
  * The Go build's inputs under `dir`, by path and contents: every `.go` file,
  * `go.mod` and `go.sum`. Anything else, a stray binary or an editor's file,
  * leaves it alone, so a checkout with one still finds the release CI named
@@ -202,14 +224,7 @@ function checksumFor(file: string, sums: string): string | undefined {
 async function build(binary: string, unavailable: string): Promise<void> {
 	console.error(`building the masking view from ${FILTER_DIR}`);
 	const temp = `${binary}.${process.pid}.tmp`;
-	// No VCS stamp: it asks git about the checkout, which fails when the
-	// checkout is not a repository or belongs to another user, and the binary
-	// is already named by its source.
-	const code = await attach(
-		"go",
-		["build", "-trimpath", "-buildvcs=false", "-o", temp, "./cmd/fuseview"],
-		{ cwd: FILTER_DIR },
-	).catch((err: unknown) => {
+	const code = await buildFuseview(temp).catch((err: unknown) => {
 		throw new Error(
 			`cannot get the masking view: ${unavailable}, and \`go\` cannot run (${err instanceof Error ? err.message : err}). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 		);

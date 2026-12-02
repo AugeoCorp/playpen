@@ -60,19 +60,16 @@ jobs:
           go-version-file: "filter/go.mod"
           cache: false
 
-      # Static, and the same bytes for the same source and toolchain: no cgo, no
-      # build paths, and no VCS stamp, which would differ by commit when
-      # filter/ does not.
+      # The same recipe as a build on a host: buildFuseview() holds the flags.
       - name: Build fuseview for linux/amd64
         if: steps.existing.outputs.released != 'true'
-        working-directory: filter
         env:
-          CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: amd64
         run: |
-          go build -trimpath -buildvcs=false -ldflags="-s -w" -o ../dist/fuseview-linux-amd64 ./cmd/fuseview
-          cd ../dist && sha256sum fuseview-linux-amd64 > SHA256SUMS
+          mkdir dist
+          node --input-type=module -e 'const { buildFuseview } = await import("./src/share/build.ts"); process.exitCode = await buildFuseview(process.argv[1]);' "$PWD/dist/fuseview-linux-amd64"
+          cd dist && sha256sum fuseview-linux-amd64 > SHA256SUMS
 
       - name: Publish the release
         if: steps.existing.outputs.released != 'true'
