@@ -133,8 +133,9 @@ export function escapeUnshowable(text: string): string {
 const ESCAPES_WARNING =
 	"  warning: invisible or control characters are shown above as escapes like \\u{1b}";
 
-/** A file with no contents is gone, and shows as a diff against nothing. */
-type ShownFile = Pick<GraphFile, "rel"> & Partial<GraphFile>;
+type ShownFile =
+	| GraphFile
+	| { rel: string; contents?: undefined; hash?: undefined };
 
 /** Names and contents come from a directory the guest can write. */
 async function preview(
@@ -277,7 +278,7 @@ export async function loadTrustedConfig(
 	} catch (err) {
 		return skipped(
 			"unpinned",
-			err instanceof Error ? err.message : String(err),
+			`${name} not loaded (${err instanceof Error ? err.message : String(err)})`,
 		);
 	}
 
@@ -289,7 +290,7 @@ export async function loadTrustedConfig(
 		if (!process.stdin.isTTY) {
 			return skipped(
 				state,
-				`it ${state === "changed" ? "has changed since you approved it" : "is not yet approved"}, and approval needs a terminal; run playpen start in one first`,
+				`${name} ${state === "changed" ? "has changed since you approved it" : "is not yet approved"}, and approval needs a terminal; run playpen start in one first`,
 			);
 		}
 
@@ -329,13 +330,19 @@ export async function loadTrustedConfig(
 		if (!ok)
 			return skipped(
 				state,
-				"its approval was declined; run playpen start again and approve it",
+				`approving ${name} was declined; run playpen start again and approve it`,
 			);
 		await pinConfig(sandbox, graph);
 	}
 
 	const entry = await snapshot(sandbox, graph);
-	return { ...(await importConfig(entry)), legacyIgnore, state };
+	const { error, ...loaded } = await importConfig(entry);
+	return {
+		...loaded,
+		legacyIgnore,
+		state,
+		...(error === undefined ? {} : { error: `${name} not loaded (${error})` }),
+	};
 }
 
 const mountRecord = z.object({ paths: z.array(z.string()) });
@@ -362,7 +369,7 @@ export async function pinMounts(
  * before. Separate from approving the config: that decides whether the file
  * runs, and only running it says which paths it names.
  *
- * Fails closed like the config: no terminal, or a no, leaves the path out.
+ * Fails closed: no terminal, or a no, leaves the path out and the start goes on.
  * The record is rewritten to what is approved now, so a path dropped from the
  * config and named again later is asked about again.
  */

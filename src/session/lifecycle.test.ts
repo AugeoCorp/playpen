@@ -143,11 +143,12 @@ mock.module("../lima/client.ts", {
 	},
 });
 
+const realTerminal = process.stdin.isTTY;
+
 function withTerminal(t: TestContext, terminal: boolean): void {
-	const tty = process.stdin.isTTY;
 	process.stdin.isTTY = terminal;
 	t.after(() => {
-		process.stdin.isTTY = tty;
+		process.stdin.isTTY = realTerminal;
 	});
 }
 
@@ -780,7 +781,7 @@ test("a config that fails to load refuses the start, saying why, before anything
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(
 		run(),
-		/`network\.secrets\[0\]\.env` must be an environment variable name.*start refused/,
+		/^start refused: playpen\.config\.js not loaded \(playpen\.config\.js: `network\.secrets\[0\]\.env` must be an environment variable name/,
 	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -788,7 +789,10 @@ test("a config that fails to load refuses the start, saying why, before anything
 
 test("an approved config that throws with no message refuses the start, before anything is built", async (t) => {
 	const { run } = await sandboxFor(t, 'throw new Error("");');
-	await assert.rejects(run(), /not loaded \(\); start refused/);
+	await assert.rejects(
+		run(),
+		/^start refused: playpen\.config\.js not loaded \(\)$/,
+	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
 });
@@ -799,7 +803,7 @@ test("a changed config with no terminal to approve it on refuses the start, befo
 	withTerminal(t, false);
 	await assert.rejects(
 		run(),
-		/it has changed since you approved it, and approval needs a terminal.*start refused/,
+		/^start refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
 	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -811,7 +815,10 @@ test("a running sandbox whose config changed, with no terminal, is refused and l
 	calls.length = 0;
 	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
 	withTerminal(t, false);
-	await assert.rejects(run(), /approval needs a terminal.*start refused/);
+	await assert.rejects(
+		run(),
+		/^start refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
+	);
 	assert.equal(status, "Running");
 	assert.deepEqual(calls, []);
 });
@@ -823,7 +830,7 @@ test("a changed config whose approval is declined refuses the start, before anyt
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(
 		run(),
-		/approval was declined; run playpen start again and approve it.*start refused/,
+		/^start refused: approving playpen\.config\.js was declined; run playpen start again and approve it$/,
 	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -835,7 +842,7 @@ test("an approved config that is gone, with no terminal, refuses the start, befo
 	withTerminal(t, false);
 	await assert.rejects(
 		run(),
-		/the approved playpen\.config\.js is gone, and approval needs a terminal.*start refused/,
+		/^start refused: the approved playpen\.config\.js is gone, and approval needs a terminal/,
 	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -848,53 +855,28 @@ test("an approved config that is gone, declined, refuses the start, before anyth
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(
 		run(),
-		/the approved playpen\.config\.js is gone and starting without it was declined.*start refused/,
+		/^start refused: the approved playpen\.config\.js is gone and starting without it was declined/,
 	);
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
 });
 
-test("an approved config that is gone shows as a diff against nothing, every approved line removed", async (t) => {
+test("an approved config that is gone, approved at a terminal, starts the sandbox", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
-	const writeTheSnapshot = run;
-	await writeTheSnapshot();
-	await rm(join(sb.cwd, "playpen.config.js"));
-	withTerminal(t, true);
-	const said = t.mock.method(console, "error", () => {});
-	await assert.rejects(run(), /starting without it was declined/);
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(lines.includes(`  ── playpen.config.js (changed)\n  │ - ${BOTH}`));
-});
-
-test("an approved config that is gone, with no snapshot of it, is asked about with no lines, and can be approved", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await rm(join(sb.cwd, "playpen.config.js"));
-	withTerminal(t, true);
-	answer = true;
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(lines.includes("  ── playpen.config.js (changed)"));
-});
-
-test("approving the removal of an approved config forgets the approval and starts with no config", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	const writeTheSnapshot = run;
-	await writeTheSnapshot();
 	await rm(join(sb.cwd, "playpen.config.js"));
 	withTerminal(t, true);
 	answer = true;
 	t.mock.method(console, "error", () => {});
 	await run();
-	asked.length = 0;
-	process.stdin.isTTY = false;
-	await run();
-	assert.deepEqual(asked, []);
+	assert.deepEqual(calls, ["start behind the gatekeeper", "ready ~/.claude"]);
 });
 
 test("a load error's control characters reach the refusal escaped", async (t) => {
 	const { run } = await sandboxFor(t, 'throw new Error("\\u001b[2J");');
-	await assert.rejects(run(), /not loaded \(\\u\{1b\}\[2J\); start refused/);
+	await assert.rejects(
+		run(),
+		/^start refused: playpen\.config\.js not loaded \(\\u\{1b\}\[2J\)$/,
+	);
 });
 
 test("a project that never had a config starts", async (t) => {
@@ -912,7 +894,7 @@ test("a config that cannot be loaded is refused with the invisible characters in
 	);
 	await assert.rejects(
 		run(),
-		/not loaded \(.*"\.\.\/\\u\{202e\}evil\.js", which is outside.*start refused/,
+		/^start refused: playpen\.config\.js not loaded \(playpen\.config\.js imports "\.\.\/\\u\{202e\}evil\.js", which is outside/,
 	);
 });
 

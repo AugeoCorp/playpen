@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -31,9 +31,6 @@ test("a matching pin is 'trusted'", () => {
 test("a differing pin is 'changed'", () => {
 	assert.equal(decideTrust("abc", "def"), "changed");
 });
-
-// Every case below runs with no terminal, so it exercises the fail-closed
-// path: an unapproved config is not executed when nobody can be asked.
 
 let counter = 0;
 
@@ -234,12 +231,13 @@ test("rejects a sandbox name that would escape the trust directory", async (t) =
 	);
 });
 
-/** Everything printed while `ask` waits at a terminal, where the answer is no. */
+/** Everything printed while `ask` waits at a terminal for `answer`. */
 async function shownAtTerminal(
 	t: TestContext,
 	ask: () => Promise<unknown>,
+	answer: "n\n" | "y\n" = "n\n",
 ): Promise<string> {
-	const terminal = Object.assign(Readable.from(["n\n"]), { isTTY: true });
+	const terminal = Object.assign(Readable.from([answer]), { isTTY: true });
 	t.mock.getter(process, "stdin", () => terminal);
 	const said = t.mock.method(console, "error", () => {});
 	await ask();
@@ -404,6 +402,53 @@ test("a change to only the newline at the end of a file is named, since no line 
 		shown,
 		/\n {2}── playpen\.config\.js \(changed only in line endings\)\n {2}│ {3}export default /,
 	);
+});
+
+test("an approved config that is gone is shown as a diff against nothing, every approved line marked -", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approveAndLoad(dir, sandbox);
+	await rm(join(dir, "playpen.config.js"));
+	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
+	assert.match(
+		shown,
+		/\n {2}── playpen\.config\.js \(changed\)\n {2}│ - export default \{ masked: \["node_modules"\] \};\n$/,
+	);
+});
+
+test("an approved config that is gone, with no approved copy kept, is named with no lines", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approve(dir, sandbox);
+	await rm(join(dir, "playpen.config.js"));
+	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
+	assert.match(shown, /\n\n {2}── playpen\.config\.js \(changed\)\n$/);
+});
+
+test("approving the removal of an approved config forgets the approval, so the next start asks nothing", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approveAndLoad(dir, sandbox);
+	await rm(join(dir, "playpen.config.js"));
+	await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox), "y\n");
+	t.mock.restoreAll();
+	const r = await loadTrustedConfig(dir, sandbox);
+	assert.equal(r.state, "absent");
+});
+
+test("approving the removal of an approved config deletes its approved copy", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approveAndLoad(dir, sandbox);
+	await rm(join(dir, "playpen.config.js"));
+	await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox), "y\n");
+	await assert.rejects(readdir(join(trustDir(), sandbox)), { code: "ENOENT" });
+});
+
+test("an approval that cannot be read, with its config gone, is deleted once its removal is approved at a terminal", async (t) => {
+	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
+	await approve(dir, sandbox);
+	const record = join(trustDir(), `${sandbox}.json`);
+	await writeFile(record, "not json", "utf8");
+	await rm(join(dir, "playpen.config.js"));
+	await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox), "y\n");
+	await assert.rejects(readFile(record), { code: "ENOENT" });
 });
 
 test("a format character that is not default-ignorable, U+FFF9, is escaped", () => {
