@@ -84,11 +84,17 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 
 | Key       | Type                                                                                                                                                   | Effect                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`  | `number`                                                                                                                                               | The sandbox's memory in GiB. Default 8.                                                                                             |
 | `masked`  | `string[]`                                                                                                                                             | Project-relative dirs or files given guest-local storage, not 9p                                                                    |
 | `mounts`  | `string[]`                                                                                                                                             | Host dirs mounted read-only at the same path in the guest, each approved separately                                                 |
 | `setup`   | `string[]`                                                                                                                                             | Shell commands run in the guest, after masks, in order                                                                              |
 | `network` | `{ allow?: string[]; mode?: "enforce" \| "log"; ports?: (number \| { host: number; guest: number })[]; secrets?: { env: string; hosts: string[] }[] }` | Hosts this project may reach, on top of the ones playpen ships, host ports it sees at its own `localhost`, and credentials it names |
 
+- `memory` is a whole number of GiB, `16` for 16 GiB. An existing sandbox takes
+  a new value the next time its VM boots, with nothing rebuilt; one that is
+  running says so and waits for `playpen stop && playpen start`. Taking the key
+  out leaves the memory where it was. A value that is not a whole number above
+  zero stops the config loading rather than being skipped.
 - `masked` gives host and guest their own copy of a path, a directory or a file:
   the 9p share is slow, and the two often need different contents there: native
   modules and toolchain builds are per-platform, and the environments drift. The
@@ -159,6 +165,18 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 - playpen prints the file and asks before executing it, again whenever it or
   anything it imports changes. Approvals live outside the project, so a sandbox
   cannot approve its own edits.
+- A file you approved before is shown whole, with the lines that changed marked
+  `-` as you approved them and `+` as they are now. The approved copy is kept
+  outside the project. Every line of a new file is marked `+`, and so is every
+  line of a changed file whose approved copy is missing, does not match the
+  approval, or is too long to compare. A change to only line endings is named.
+- The prompt shows control characters, format characters such as bidi overrides,
+  and characters that draw as nothing as escapes like `\u{1b}`, and says when it
+  has. It starts a new line wherever JavaScript ends one. An emoji written with
+  U+FE0F is escaped too, since U+FE0F draws as nothing. Look-alike letters from
+  other scripts, such as a Cyrillic `а`, are not caught. Nor are right-to-left
+  letters such as Hebrew or Arabic: a bidi-aware terminal can reorder text
+  around them.
 - No terminal, no approval: the file is not executed, and you get neither masks
   nor setup.
 
