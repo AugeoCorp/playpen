@@ -671,9 +671,11 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 			// Before the VM is touched, as for a new sandbox below, so a view that
 			// cannot be built leaves the instance as it was.
 			if (template.masks.length > 0) await prepareView();
-			await moveProjectShare(sb, existing, template.masks);
-			await checkMasksInView(sb, existing, template.masks);
+			// Before the share moves, which only moves for a stopped VM: one
+			// running on a view that is gone is stopped here, and so moved too.
 			const instance = await stopWithoutView(sb, existing);
+			await moveProjectShare(sb, instance, template.masks);
+			await checkMasksInView(sb, instance, template.masks);
 			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(instance, template.memory);
 			// In every other state, including a sandbox that is already up: a

@@ -579,6 +579,24 @@ test("a stopped sandbox whose project loses its last mask has its share moved ba
 	assert.deepEqual(asked, []);
 });
 
+test("a running sandbox whose masking view is gone and whose project lost its last mask is stopped, then boots sharing the project directly", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await stoppedSharing(sb, viewShareOf(sb));
+	status = "Running";
+	helperRunning = false;
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(calls.slice(0, 2), [
+		"force stop",
+		"start behind the gatekeeper",
+	]);
+	assert.deepEqual(await limaProjectShare(sb), {
+		location: sb.cwd,
+		writable: true,
+	});
+	assert.equal(await viewRequested(sb), undefined);
+});
+
 test("a stopped sandbox whose project path is full of regex characters and a quote has its share moved onto the masking view", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH, '[a]+(b)?*.{c}|^$"');
 	await stoppedSharing(sb, { location: sb.cwd });
