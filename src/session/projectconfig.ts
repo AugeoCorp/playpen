@@ -87,8 +87,10 @@ export interface PlaypenConfig {
 	 * writable copy on the VM disk, so host and guest keep separate contents
 	 * there, as they must for native modules and toolchain builds.
 	 *
-	 * The guard is on the path, not the content: what the host puts under any
-	 * unmasked name, or moves out of a masked path, the guest can read.
+	 * The guard is on the current path, not the content: what the host puts
+	 * under any unmasked name, or copies, moves or hard-links out of a masked
+	 * path, the guest can read. Masking a symlink hides the link, not its
+	 * target, so list the target too.
 	 *
 	 * Each placeholder, and the guest's copy over it, is a file if the host has
 	 * a file there when the VM starts and a directory otherwise, so create a
