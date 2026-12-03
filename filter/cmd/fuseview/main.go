@@ -6,9 +6,10 @@
 //
 // Each masked path is relative to the project and names a file or directory
 // there, present or not. Once the view is mounted, fuseview writes "ready"
-// and a newline to stdout. On SIGTERM, SIGINT or SIGHUP it unmounts and
-// exits 0. While anything still holds a file in the view, the unmount is
-// lazy: the mountpoint is freed at once, and those files fail from then on.
+// and a newline to stdout. On SIGTERM, SIGINT or SIGHUP it unmounts lazily
+// through fusermount3 and exits 0: the mountpoint is freed at once, and
+// whatever still holds a file in the view, or a copy of its mount in another
+// mount namespace, fails from then on.
 //
 // A usage error exits 2. Any other failure, including the view being
 // unmounted by anyone else, writes one line to stderr and exits 1. Nothing
@@ -52,11 +53,9 @@ func run(project, mountpoint string, masked []string) error {
 	fmt.Println("ready")
 	select {
 	case <-stop:
-		if server.Unmount() != nil {
-			return exec.Command("fusermount3", "-u", "-z", mountpoint).Run()
-		}
-		<-served
-		return nil
+		// Not server.Unmount: it waits for the view to go everywhere, and a
+		// copy in another mount namespace keeps it up until fuseview exits.
+		return exec.Command("fusermount3", "-u", "-z", mountpoint).Run()
 	case <-served:
 		return errors.New("the view was unmounted from outside")
 	}
