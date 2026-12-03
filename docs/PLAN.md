@@ -321,22 +321,29 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       reconcile still inspects every instance, so `start`, `stop` and `remove`
       refuse, naming the sandbox, while another's view hangs with no helper.
 - [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
-      host needs no Go. `.github/workflows/fuseview.yml` runs on a push to
-      `main` that touches `filter/` or `src/share/build.ts`, names the release
-      `fuseview-<source hash>` with the same `fuseviewName()` playpen uses, and
-      skips a hash already released. The hash covers the build's inputs, `*.go`,
-      `go.mod` and `go.sum` (a test fails if `filter/` gains any other kind, or
-      a `//go:embed`), and `FUSEVIEW_RECIPE`, its flags and env, so a changed
-      recipe gets a new name. `.gitattributes` keeps `filter/` out of
-      line-ending conversion, so every clone of a commit names the same release.
+      host needs no Go. Playpen expects one version, `FUSEVIEW_VERSION` in
+      `src/share/build.ts`, and names the binary and its release `fuseview-v<N>`
+      with `fuseviewName()`. A host that has that binary in `<data>/share/bin/`
+      uses it, with no hashing and no network; a host that lacks it fetches the
+      release, else builds `filter/`. A change to `filter/` or to
+      `FUSEVIEW_RECIPE` bumps the version, or no host picks it up: Verify fails
+      a change under `filter/`, against the pull request's base or the previous
+      commit on `main`, that leaves the `FUSEVIEW_VERSION` line as it was.
+      `.github/workflows/fuseview.yml` runs on a push to `main` that touches
+      `filter/` or `src/share/build.ts` and publishes the version once: when its
+      release exists, it builds anyway and fails unless the bytes match the
+      release's `SHA256SUMS`, which also catches a recipe change without a bump.
       It publishes `fuseview-linux-amd64`, built by the same `compileFuseview()`
       as a local build (static, `-trimpath -buildvcs=false -ldflags=-s -w`, with
       `GOWORK=off GOFLAGS=-mod=readonly`), so both give the same bytes from the
       same source and Go, and its `SHA256SUMS`. Integrity failures stop the
       start: a checksum mismatch, or a `SHA256SUMS` that lacks the binary or
       lists one that is missing. Availability failures, no release for this host
-      or source, GitHub unreachable, answering an error, silent for 30 s or
-      dropping mid-body, say why on stderr and build with the `go` on PATH.
+      or version, GitHub unreachable, answering an error, silent for 30 s or
+      dropping mid-body, say why on stderr and build with the `go` on PATH. A
+      branch that bumps the version builds it locally until `main` releases it;
+      after editing `filter/` again on that branch, delete the local build to
+      rebuild it. Binaries of other versions go once unused for 30 days.
       `doctor` says which of the three a masked start will use. We trust this
       repo's releases, which means Actions and anyone with write access: the
       checksum catches a corrupted download, not a compromised repo.

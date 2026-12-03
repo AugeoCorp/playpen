@@ -7,51 +7,22 @@ import {
 	mkdtemp,
 	readdir,
 	readFile,
-	rename,
 	rm,
 	stat,
 	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	buildFuseview,
-	buildHash,
-	FUSEVIEW_RECIPE,
 	fuseviewBinary,
 	fuseviewName,
 	releaseUnavailable,
 } from "./build.ts";
 
 const FILTER = new URL("../../filter", import.meta.url).pathname;
-
-/**
- * Files besides `.go`, `go.mod` and `go.sum` that `go build` reads, by
- * extension: assembly, cgo's sources, SWIG, and linked-in objects.
- */
-const OTHER_GO_INPUTS = [
-	".c",
-	".cc",
-	".cpp",
-	".cxx",
-	".m",
-	".h",
-	".hh",
-	".hpp",
-	".hxx",
-	".f",
-	".F",
-	".for",
-	".f90",
-	".s",
-	".S",
-	".sx",
-	".swig",
-	".swigcxx",
-	".syso",
-];
 
 /**
  * A `go` that records each build and writes the `-o` file, or fails when the
@@ -180,7 +151,7 @@ describe("build", () => {
 	}
 
 	describe("buildFuseview()", () => {
-		describe("on first use, with no release for the source", () => {
+		describe("on first use, with no release for the version", () => {
 			let binary: string;
 
 			beforeEach(async () => {
@@ -188,9 +159,8 @@ describe("build", () => {
 				binary = await fuseviewBinary();
 			});
 
-			it("builds fuseview into the data directory, named for its source and recipe", async () => {
-				const hash = await buildHash(FILTER, FUSEVIEW_RECIPE);
-				assert.equal(binary, join(binDir(), `fuseview-${hash}`));
+			it("builds fuseview into the data directory, named for its version", async () => {
+				assert.equal(binary, join(binDir(), fuseviewName()));
 				assert.equal(await readFile(binary, "utf8"), "built\n");
 			});
 
@@ -233,7 +203,7 @@ describe("build", () => {
 			});
 		});
 
-		describe("when the source was built before", () => {
+		describe("when this version was got before", () => {
 			beforeEach(async () => {
 				await buildFuseview();
 			});
@@ -245,11 +215,11 @@ describe("build", () => {
 			});
 		});
 
-		describe("with a release for the source", () => {
+		describe("with a release for the version", () => {
 			let release: string;
 
 			beforeEach(async () => {
-				release = `https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}`;
+				release = `https://github.com/AugeoCorp/playpen/releases/download/${fuseviewName()}`;
 				released[`${release}/fuseview-linux-amd64`] = "released\n";
 				// sha256("released\n")
 				released[`${release}/SHA256SUMS`] =
@@ -277,14 +247,10 @@ describe("build", () => {
 				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
 			});
 
-			it("removes builds of other source unused for a month, as a local build does", async () => {
+			it("removes other versions unused for a month, as a local build does", async () => {
 				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-0123abcd"), "unused");
-				await utimes(
-					join(binDir(), "fuseview-0123abcd"),
-					MONTHS_AGO,
-					MONTHS_AGO,
-				);
+				await writeFile(join(binDir(), "fuseview-v0"), "unused");
+				await utimes(join(binDir(), "fuseview-v0"), MONTHS_AGO, MONTHS_AGO);
 				await buildFuseview();
 				const binary = await fuseviewBinary();
 				assert.deepEqual(await readdir(binDir()), [
@@ -398,7 +364,7 @@ describe("build", () => {
 				await buildFuseview();
 				assert.equal(
 					errors.mock.calls[1]?.arguments[0],
-					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com; building the masking view instead`,
+					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com; building the masking view instead`,
 				);
 			});
 
@@ -420,7 +386,7 @@ describe("build", () => {
 				assert.deepEqual(
 					[errors.mock.calls[1]?.arguments[0], await buildCount()],
 					[
-						`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: timed out after 30 s; building the masking view instead`,
+						`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${fuseviewName()}/SHA256SUMS: timed out after 30 s; building the masking view instead`,
 						1,
 					],
 				);
@@ -430,7 +396,7 @@ describe("build", () => {
 		describe("when GitHub answers with a server error", () => {
 			beforeEach(async () => {
 				released[
-					`https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS`
+					`https://github.com/AugeoCorp/playpen/releases/download/${fuseviewName()}/SHA256SUMS`
 				] = 500;
 			});
 
@@ -462,50 +428,43 @@ describe("build", () => {
 			});
 		});
 
-		describe("with builds of other source in the data directory", () => {
+		describe("with other versions in the data directory", () => {
 			beforeEach(async () => {
 				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-0123abcd"), "unused");
+				await writeFile(join(binDir(), "fuseview-v0"), "unused");
+				await utimes(join(binDir(), "fuseview-v0"), MONTHS_AGO, MONTHS_AGO);
+				await writeFile(join(binDir(), "fuseview-v2"), "another checkout's");
+				await writeFile(join(binDir(), "fuseview-v0.99.tmp"), "");
 				await utimes(
-					join(binDir(), "fuseview-0123abcd"),
-					MONTHS_AGO,
-					MONTHS_AGO,
-				);
-				await writeFile(
-					join(binDir(), "fuseview-4567cdef"),
-					"another checkout's",
-				);
-				await writeFile(join(binDir(), "fuseview-0123abcd.99.tmp"), "");
-				await utimes(
-					join(binDir(), "fuseview-0123abcd.99.tmp"),
+					join(binDir(), "fuseview-v0.99.tmp"),
 					MONTHS_AGO,
 					MONTHS_AGO,
 				);
 			});
 
-			it("removes only builds unused for a month, and leaves another build's temporary file", async () => {
+			it("removes only versions unused for a month, and leaves another build's temporary file", async () => {
 				await buildFuseview();
 				const binary = await fuseviewBinary();
 				const names = await readdir(binDir());
 				assert.deepEqual(
 					names.sort(),
 					[
-						"fuseview-0123abcd.99.tmp",
-						"fuseview-4567cdef",
+						"fuseview-v0.99.tmp",
+						"fuseview-v2",
 						binary.slice(binDir().length + 1),
 					].sort(),
 				);
 			});
 		});
 
-		describe("when the source was built and then left unused", () => {
+		describe("when this version was got and then left unused", () => {
 			beforeEach(async () => {
 				await buildFuseview();
 				const binary = await fuseviewBinary();
 				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
 			});
 
-			it("marks the build used again, so another checkout's build leaves it", async () => {
+			it("marks it used again, so another checkout's start leaves it", async () => {
 				await buildFuseview();
 				const { mtimeMs } = await stat(await fuseviewBinary());
 				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
@@ -529,14 +488,14 @@ describe("build", () => {
 			});
 		});
 
-		describe("without go on PATH, and no release for the source", () => {
+		describe("without go on PATH, and no release for the version", () => {
 			beforeEach(() => {
 				process.env.PATH = "/nonexistent";
 			});
 
 			it("rejects, with why each way to get the view failed", async () => {
 				await assert.rejects(buildFuseview(), {
-					message: `cannot get the masking view: https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS answered HTTP 404, and \`go\` cannot run (spawn go ENOENT). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
+					message: `cannot get the masking view: https://github.com/AugeoCorp/playpen/releases/download/${fuseviewName()}/SHA256SUMS answered HTTP 404, and \`go\` cannot run (spawn go ENOENT). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 				});
 			});
 		});
@@ -545,9 +504,15 @@ describe("build", () => {
 	describe("fuseviewBinary()", () => {
 		describe("before a build", () => {
 			it("refuses rather than build, since only start builds", async () => {
-				await assert.rejects(fuseviewBinary(), /playpen start builds it/);
+				await assert.rejects(fuseviewBinary(), /playpen start gets it/);
 				assert.equal(await buildCount(), 0);
 			});
+		});
+	});
+
+	describe("fuseviewName()", () => {
+		it("names the binary and its release by version", () => {
+			assert.match(fuseviewName(), /^fuseview-v[0-9]+$/);
 		});
 	});
 
@@ -555,20 +520,20 @@ describe("build", () => {
 		let name: string;
 
 		beforeEach(async () => {
-			name = await fuseviewName();
+			name = fuseviewName();
 			released[
 				`https://github.com/AugeoCorp/playpen/releases/download/${name}/SHA256SUMS`
 			] = "";
 		});
 
-		it("is undefined when the source has a release", async () => {
+		it("is undefined when the version has a release", async () => {
 			assert.equal(await releaseUnavailable(name), undefined);
 		});
 
 		it("names the URL that has none", async () => {
 			assert.equal(
-				await releaseUnavailable("fuseview-0123abcd"),
-				"https://github.com/AugeoCorp/playpen/releases/download/fuseview-0123abcd/SHA256SUMS answered HTTP 404",
+				await releaseUnavailable("fuseview-v0"),
+				"https://github.com/AugeoCorp/playpen/releases/download/fuseview-v0/SHA256SUMS answered HTTP 404",
 			);
 		});
 
@@ -597,80 +562,6 @@ describe("build", () => {
 					["no fuseview release is published for darwin/arm64", []],
 				);
 			});
-		});
-	});
-
-	describe("buildHash()", () => {
-		let source: string;
-		let before: string;
-
-		beforeEach(async () => {
-			source = join(root, "source");
-			await mkdir(join(source, "cmd"), { recursive: true });
-			await writeFile(join(source, "go.mod"), "module m\n");
-			await writeFile(join(source, "cmd", "main.go"), "package main\n");
-			before = await buildHash(source, FUSEVIEW_RECIPE);
-		});
-
-		it("is the same for the same files", async () => {
-			assert.equal(await buildHash(source, FUSEVIEW_RECIPE), before);
-		});
-
-		it("changes when a file's contents change", async () => {
-			await writeFile(join(source, "cmd", "main.go"), "package main\n\n");
-			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
-		});
-
-		it("changes when a file is renamed", async () => {
-			await rename(join(source, "cmd", "main.go"), join(source, "cmd", "m.go"));
-			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
-		});
-
-		it("changes when a file is added", async () => {
-			await writeFile(join(source, "go.sum"), "");
-			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
-		});
-
-		it("ignores files the Go build does not read", async () => {
-			await writeFile(join(source, "cmd", "fuseview"), "a stray build");
-			await writeFile(join(source, ".DS_Store"), "");
-			assert.equal(await buildHash(source, FUSEVIEW_RECIPE), before);
-		});
-
-		it("changes when the recipe changes", async () => {
-			const recipe = {
-				...FUSEVIEW_RECIPE,
-				env: { ...FUSEVIEW_RECIPE.env, CGO_ENABLED: "1" },
-			};
-			assert.notEqual(await buildHash(source, recipe), before);
-		});
-	});
-
-	describe("filter/", () => {
-		/** buildHash() reads only these; a build input it skipped would leave a stale name. */
-		it("holds no Go build input but .go files, go.mod and go.sum", async () => {
-			const entries = await readdir(FILTER, {
-				recursive: true,
-				withFileTypes: true,
-			});
-			const files = entries.filter((entry) => entry.isFile());
-			const others = files
-				.filter((entry) => OTHER_GO_INPUTS.includes(extname(entry.name)))
-				.map((entry) => entry.name);
-			const embeds = await Promise.all(
-				files
-					.filter((entry) => entry.name.endsWith(".go"))
-					.map(async (entry) => {
-						const path = join(entry.parentPath, entry.name);
-						return /^\/\/go:embed /m.test(await readFile(path, "utf8"))
-							? entry.name
-							: undefined;
-					}),
-			);
-			assert.deepEqual(
-				[others, embeds.filter((name) => name !== undefined)],
-				[[], []],
-			);
 		});
 	});
 });

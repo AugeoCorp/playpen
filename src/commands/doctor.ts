@@ -173,12 +173,12 @@ const FOR_MASKED = "only a project with `masked` needs it";
 
 /**
  * Which `fuseview` a masked start will use, in the order it looks: the one in
- * the data directory, the release for this source, a build with the `go` on
+ * the data directory, the release for this version, a build with the `go` on
  * PATH. Warnings, not failures: a project with no `masked` entries never needs
  * one.
  */
 async function checkFuseview(): Promise<Check> {
-	const name = await fuseviewName();
+	const name = fuseviewName();
 	const path = fuseviewPath(name);
 	if (await exists(path)) {
 		return { status: "ok", label: "fuseview", detail: `at ${path}` };

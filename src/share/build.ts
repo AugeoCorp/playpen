@@ -1,14 +1,6 @@
 import { createHash } from "node:crypto";
-import {
-	mkdir,
-	readdir,
-	readFile,
-	rename,
-	stat,
-	unlink,
-	utimes,
-} from "node:fs/promises";
-import { join, relative } from "node:path";
+import { mkdir, readdir, rename, stat, unlink, utimes } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
 import { exists, writeAtomic } from "../fs.ts";
@@ -18,38 +10,45 @@ import { attach } from "../sh.ts";
 const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
 
 /**
+ * The `fuseview` this playpen expects, by release. Bump it with any change to
+ * `filter/` or `FUSEVIEW_RECIPE`: hosts keep the binary they have for a
+ * version, and the release workflow publishes each version once. Verify fails
+ * a change to `filter/` that leaves it alone.
+ */
+const FUSEVIEW_VERSION = 1;
+
+/**
  * The one recipe for `fuseview`, a local build's and the release workflow's.
  * The same source and Go give the same bytes: static, with no build paths and
  * no VCS stamp, which also asks git about the checkout and fails when it
  * belongs to another user. Only `filter/`'s own module, as `go.sum` pins it: a
  * `go.work` above the checkout, or a `GOFLAGS` the user set, would otherwise
- * change what is built. It is part of the binary's name, so a change to it
- * reaches every host's cache and a new release.
+ * change what is built.
  */
-export const FUSEVIEW_RECIPE: Recipe = {
+const FUSEVIEW_RECIPE: Recipe = {
 	flags: ["-trimpath", "-buildvcs=false", "-ldflags=-s -w"],
 	target: "./cmd/fuseview",
 	env: { GOWORK: "off", GOFLAGS: "-mod=readonly", CGO_ENABLED: "0" },
 };
 
-export interface Recipe {
+interface Recipe {
 	flags: readonly string[];
 	target: string;
 	env: Readonly<Record<string, string>>;
 }
 
-/** A built binary's name; the hash is of its source and recipe. */
-const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
+/** A binary's name, of any version. */
+const BUILT_BINARY = /^fuseview-v[0-9]+$/;
 
 /**
- * Where `.github/workflows/fuseview.yml` publishes each build, as a release
+ * Where `.github/workflows/fuseview.yml` publishes each version, as a release
  * tagged with the binary's name.
  */
 const RELEASES = "https://github.com/AugeoCorp/playpen/releases/download";
 
 /**
  * A build no start has used for this long goes when another is built. Not
- * sooner: two checkouts of playpen with different `filter/` sources each keep
+ * sooner: two checkouts of playpen that expect different versions each keep
  * their own, and one must not delete the other's between its start and its
  * helper.
  */
@@ -71,7 +70,7 @@ const CHECKSUMS = "SHA256SUMS";
 const RELEASE_TIMEOUT_MS = 30_000;
 
 /**
- * A release that could not be had: none for this host, none for this source,
+ * A release that could not be had: none for this host, none for this version,
  * or GitHub not answering. The view is built instead. Anything that casts
  * doubt on a release's bytes is a plain `Error`, and stops the start.
  */
@@ -86,17 +85,16 @@ class Unavailable extends Error {
 }
 
 /**
- * Gets `fuseview` for this checkout's `filter/` on first use and again after
- * any change to the source: the release CI published for the same source, else
- * one built with the `go` on PATH. Go 1.21 and newer fetch the toolchain
- * `filter/go.mod` names when theirs is older. Progress goes to this process's
- * stderr.
+ * Gets `fuseview` at `FUSEVIEW_VERSION` when this host has none: the release CI
+ * published for it, else one built from this checkout's `filter/` with the
+ * `go` on PATH. Go 1.21 and newer fetch the toolchain `filter/go.mod` names
+ * when theirs is older. Progress goes to this process's stderr.
  */
 export async function buildFuseview(): Promise<void> {
-	const name = await fuseviewName();
+	const name = fuseviewName();
 	const binary = fuseviewPath(name);
 	if (await exists(binary)) {
-		// Marks it used, so a build for other source leaves it in place.
+		// Marks it used, so a start of another version leaves it in place.
 		const now = new Date();
 		await utimes(binary, now, now);
 		return;
@@ -113,22 +111,23 @@ export async function buildFuseview(): Promise<void> {
 	await removeUnusedBuilds(binDir());
 }
 
-/** The `fuseview` that `buildFuseview` got for this checkout's source. */
+/** The `fuseview` that `buildFuseview` got for `FUSEVIEW_VERSION`. */
 export async function fuseviewBinary(): Promise<string> {
-	const binary = fuseviewPath(await fuseviewName());
+	const name = fuseviewName();
+	const binary = fuseviewPath(name);
 	if (!(await exists(binary)))
 		throw new Error(
-			`the masking view is not built from this checkout's source; playpen start builds it`,
+			`the masking view ${name} is not on this host; playpen start gets it`,
 		);
 	return binary;
 }
 
 /**
- * `fuseview-<hash of filter/ and the recipe>`: the binary's file name, and the
- * tag of its release. The release workflow runs this to name what it publishes.
+ * `fuseview-v<FUSEVIEW_VERSION>`: the binary's file name, and the tag of its
+ * release. The release workflow runs this to name what it publishes.
  */
-export async function fuseviewName(): Promise<string> {
-	return `fuseview-${await buildHash(FILTER_DIR, FUSEVIEW_RECIPE)}`;
+export function fuseviewName(): string {
+	return `fuseview-v${FUSEVIEW_VERSION}`;
 }
 
 export function fuseviewPath(name: string): string {
@@ -158,35 +157,6 @@ export function compileFuseview(output: string): Promise<number> {
 		cwd: FILTER_DIR,
 		env: { ...process.env, ...env },
 	});
-}
-
-/**
- * `recipe`, and the Go build's inputs under `dir` by path and contents: every
- * `.go` file, `go.mod` and `go.sum`. Anything else, a stray binary or an
- * editor's file, leaves it alone, so a checkout with one still finds the
- * release CI named with this hash.
- */
-export async function buildHash(dir: string, recipe: Recipe): Promise<string> {
-	const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-	const files = entries
-		.filter((entry) => entry.isFile() && isBuildInput(entry.name))
-		.map((entry) => relative(dir, join(entry.parentPath, entry.name)))
-		.sort();
-	const sources = await Promise.all(
-		files.map(async (file) => ({
-			file,
-			content: await readFile(join(dir, file)),
-		})),
-	);
-	const hash = createHash("sha256").update(`${JSON.stringify(recipe)}\0`);
-	sources.forEach(({ file, content }) => {
-		hash.update(`${file}\0${content.length}\0`).update(content);
-	});
-	return hash.digest("hex").slice(0, 16);
-}
-
-function isBuildInput(name: string): boolean {
-	return name.endsWith(".go") || name === "go.mod" || name === "go.sum";
 }
 
 function binDir(): string {

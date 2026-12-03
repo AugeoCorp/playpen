@@ -1,3 +1,0 @@
-# fuseview releases are named for the bytes of filter/, so every clone must
-# check them out the same, whatever its core.autocrlf.
-filter/** -text
