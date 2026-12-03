@@ -11,12 +11,7 @@ import {
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
 import { entryPattern } from "../lima/entry.ts";
-import {
-	bringUp,
-	fenceStatus,
-	liveHelper,
-	settledFenceStatus,
-} from "../network/fence.ts";
+import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
 	NO_EGRESS_ADVICE,
@@ -634,10 +629,6 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	const template = found ? await renderTemplate(sb) : undefined;
 	// Read again: loading the config can wait on its trust prompt for as long as
 	// the person takes, and a VM that stopped meanwhile is checked as stopped.
-	// Once any earlier helper has settled, too: an interrupted start's helper
-	// may be booting a VM that reads Stopped from a lima.yaml Lima has already
-	// read, which `moveProjectShare` must not rewrite under it.
-	if (found) await settledFenceStatus(sb.sandbox, sb.instance);
 	const existing = found && (await lima.get(sb.instance));
 
 	let rebuilding = false;

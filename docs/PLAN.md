@@ -278,10 +278,7 @@ rather than being skipped or trimmed.
       refuses the start, so a masked sandbox never boots sharing the project
       directly; a failed move off it warns and starts, still on the view, which
       then masks nothing. Whether the view runs is read from `lima.yaml` after
-      the move. Nor is it edited while an earlier helper for the sandbox runs: a
-      VM an interrupted `start` left booting reads `Stopped` though Lima may
-      already have read `lima.yaml`, so `start` first waits for that helper as
-      `bringUp` does (`settledFenceStatus`), then reads the VM again.
+      the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
