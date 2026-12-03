@@ -231,7 +231,8 @@ Content the host puts under an unmasked name, a secret moved out of a masked
 path included, is outside it. So is a VM that is already running when masks are
 added: they take effect at its next start, and `start` warns until then. A
 sandbox whose clone still shares the project directly is never booted with
-masks; `start` refuses and says to rebuild it.
+masks; `start` refuses and says to rebuild it. A `masked` entry that cannot be
+honoured stops `start` too, rather than being skipped.
 
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder

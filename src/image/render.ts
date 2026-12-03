@@ -116,7 +116,9 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 		'  store="/var/lib/playpen/masks/$rel"',
 		'  mkdir -p "$store"',
 		'  chown "$owner" "$store"',
-		// The view already holds a placeholder here, so this changes nothing on the host.
+		// A path the view masks has its placeholder here already. One masked
+		// since the view started is not in it, so this creates it in the host's
+		// project too, and the view masks it from the next start.
 		'  mkdir -p "$target"',
 		'  if ! mountpoint -q "$target"; then',
 		'    mount --bind "$store" "$target"',

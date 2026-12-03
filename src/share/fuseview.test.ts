@@ -54,6 +54,12 @@ echo "fusermount3: entry not found" >&2
 exit 1
 `;
 
+/** Records its pid and never says it is mounted. */
+const NEVER_READY = `#!/bin/sh
+echo $$ > "$(dirname "$0")/pid"
+while :; do sleep 0.05; done
+`;
+
 const FAILS = `#!/bin/sh
 echo "fuseview: cannot mount" >&2
 exit 1
@@ -148,6 +154,49 @@ describe("fuseview", () => {
 				assert.equal(await liveView(SANDBOX), undefined);
 			});
 		});
+
+		describe("when fuseview never says it is mounted", () => {
+			let started: Promise<View>;
+
+			beforeEach(async () => {
+				await fake(NEVER_READY);
+				mock.timers.enable({ apis: ["setTimeout"] });
+				started = startView(SANDBOX, "/home/me/api", [".env"]);
+				started.catch(() => {});
+				// The pid is written once fuseview runs, and its window is set by then.
+				while (
+					(await readFile(join(root, "pid"), "utf8").catch(() => "")) === ""
+				)
+					await new Promise((resolve) => setImmediate(resolve));
+				mock.timers.runAll();
+			});
+
+			// So a start that leaves it running fails the test rather than
+			// hanging the run.
+			afterEach(async () => {
+				mock.timers.reset();
+				const pid = Number(await readFile(join(root, "pid"), "utf8"));
+				if (running(pid)) process.kill(pid, "SIGKILL");
+			});
+
+			it("rejects once its window is up", { timeout: 5_000 }, async () => {
+				await assert.rejects(started, {
+					message: "fuseview did not mount the view within 30s",
+				});
+			});
+
+			it("kills it", { timeout: 5_000 }, async () => {
+				await started.catch(() => {});
+				const pid = Number(await readFile(join(root, "pid"), "utf8"));
+				while (running(pid))
+					await new Promise((resolve) => setImmediate(resolve));
+			});
+
+			it("records no view", { timeout: 5_000 }, async () => {
+				await started.catch(() => {});
+				assert.equal(await liveView(SANDBOX), undefined);
+			});
+		});
 	});
 
 	describe("stop()", () => {
@@ -234,3 +283,13 @@ describe("fuseview", () => {
 		});
 	});
 });
+
+/** Whether `pid` is still a process, zombies aside: signal 0 only checks. */
+function running(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
