@@ -107,15 +107,28 @@ func (v *view) statfs(out *fuse.StatfsOut) syscall.Errno {
 }
 
 // look records the file at each masked entry now, following symlinks, since
-// a symlinked entry masks what it points at. Every lookup, create,
-// attribute read or change, open, read and write looks first, so a file is
-// recorded once it has stood at an entry while the guest did any of those.
+// a symlinked entry masks what it points at. Every lookup, check of a host
+// file, placeholder operation and refusal of a masked or pinned path looks
+// first, so a file is recorded once it has stood at an entry while the
+// guest reached it, even when the guest is refused.
 func (v *view) look() {
 	for _, entry := range v.rules.Entries() {
 		if identity, err := identify(v.root, entry, 0); err == nil {
 			v.seen.Add(identity)
 		}
 	}
+}
+
+// masked looks, then tells whether a project path is masked.
+func (v *view) masked(relative string) bool {
+	v.look()
+	return v.rules.Masked(relative)
+}
+
+// pinned looks, then tells whether a project path is pinned.
+func (v *view) pinned(relative string) bool {
+	v.look()
+	return v.rules.Pinned(relative)
 }
 
 // tainted is true for an open file that has stood at a masked entry, or one
@@ -132,11 +145,12 @@ func (v *view) tainted(fd int) bool {
 // descriptor's path in step with renames, of the file and of the project
 // alike, so /proc names where both are now.
 func (v *view) guard(fd int) syscall.Errno {
+	tainted := v.tainted(fd)
 	relative, inside, err := v.relative(fd)
 	if err != nil {
 		return fs.ToErrno(err)
 	}
-	if !inside || v.rules.Masked(relative) || v.tainted(fd) {
+	if tainted || !inside || v.rules.Masked(relative) {
 		return syscall.EACCES
 	}
 	return 0
