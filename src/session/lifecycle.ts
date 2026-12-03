@@ -569,12 +569,17 @@ export interface Running {
  * arrives at the gatekeeper. Every start of a sandbox goes through `bringUp`;
  * the one VM started any other way is the base image while it is baked
  * (image/bake.ts), which has no project policy to apply and nothing running
- * in it but the build.
+ * in it but the build. Only a VM that `boots` here runs a new view; one
+ * already up keeps the view it has, so it needs nothing prepared.
  */
-async function startFenced(sb: Sandbox, template: Template): Promise<void> {
+async function startFenced(
+	sb: Sandbox,
+	template: Template,
+	boots: boolean,
+): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
 	const viewed = await sharesView(sb);
-	if (viewed) await prepareView();
+	if (viewed && boots) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
 		viewed || template.masks.length > 0
@@ -668,12 +673,15 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			const lost = await lostView(sb, existing);
+			const boots = lost || !lima.isRunning(existing);
 			// Before the VM is touched, as for a new sandbox below, so a view that
-			// cannot be built leaves the instance as it was.
-			if (template.masks.length > 0) await prepareView();
+			// cannot be built leaves the instance as it was. Only for a boot: a
+			// start that attaches to a running VM runs nothing new.
+			if (boots && template.masks.length > 0) await prepareView();
 			// Before the share moves, which only moves for a stopped VM: one
 			// running on a view that is gone is stopped here, and so moved too.
-			const instance = await stopWithoutView(sb, existing);
+			const instance = lost ? await stopWithoutView(sb, existing) : existing;
 			await moveProjectShare(sb, instance, template.masks);
 			await checkMasksInView(sb, instance, template.masks);
 			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
@@ -683,7 +691,7 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 			// gatekeeper, and a running one has its policy rewritten, which is
 			// what its helper reads to decide on -- so a list tightened since it
 			// started takes effect without a restart.
-			await startFenced(sb, template);
+			await startFenced(sb, template, boots);
 			await applyMasks(sb, template.masks);
 			await history.prepareGuest(sb.instance);
 			await store.touch(sb.sandbox);
@@ -720,7 +728,7 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 		if (current.memory !== undefined) {
 			await lima.setMemory(sb.instance, current.memory);
 		}
-		await startFenced(sb, current);
+		await startFenced(sb, current, true);
 	} catch (err) {
 		await lima
 			.remove(sb.instance)
@@ -864,17 +872,23 @@ async function viewFailure(view: View): Promise<ViewFailure | undefined> {
 
 /**
  * A running VM whose view is gone shares a dead mount, and qemu holds it, so
- * no new view can reach the guest: the VM is stopped, and this start boots it
- * fresh. A live helper does this itself; this is a view that went while no
- * helper watched. A force stop, as the helper's is: the guest's share is gone
- * already.
+ * no new view can reach the guest: `stopWithoutView` stops it, and this start
+ * boots it fresh. A live helper does this itself; this is a view that went
+ * while no helper watched.
  */
+async function lostView(
+	sb: Sandbox,
+	instance: lima.Instance,
+): Promise<boolean> {
+	if (!lima.isRunning(instance) || !(await sharesView(sb))) return false;
+	return (await liveView(sb.sandbox)) === undefined;
+}
+
+/** A force stop, as the helper's is: the guest's share is gone already. */
 async function stopWithoutView(
 	sb: Sandbox,
 	instance: lima.Instance,
 ): Promise<lima.Instance> {
-	if (!lima.isRunning(instance) || !(await sharesView(sb))) return instance;
-	if ((await liveView(sb.sandbox)) !== undefined) return instance;
 	console.error(
 		`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
 	);
