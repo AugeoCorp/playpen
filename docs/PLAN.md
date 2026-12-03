@@ -301,6 +301,9 @@ What the rule means:
   the host moves it onto a masked path or out of the project. The guest's own
   kernel may still serve its cached copy of the old contents, and the guest's
   writes never reach the host.
+- The guest can never read a masked path. A guest write, truncate or attribute
+  change that races the host renaming that same file onto a masked path can
+  land; the guest still can't read it back.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests

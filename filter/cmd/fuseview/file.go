@@ -65,8 +65,10 @@ func (f *file) Read(ctx context.Context, destination []byte, offset int64) (fuse
 	return fuse.ReadResultData(destination[:count]), 0
 }
 
-// Write guards before and after the write, so a write that raced a rename
-// onto a masked path is reported as refused.
+// Write guards before and after the write. If the host renames the file onto
+// a masked path between the first guard and the write, the bytes have already
+// landed in the masked file when the second guard refuses; the guest still
+// can't read them back.
 func (f *file) Write(ctx context.Context, data []byte, offset int64) (uint32, syscall.Errno) {
 	if errno := f.view.guard(f.fd); errno != 0 {
 		return 0, errno
