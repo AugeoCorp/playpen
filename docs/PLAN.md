@@ -283,6 +283,13 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       already have read `lima.yaml`, so `start` first waits for that helper as
       `bringUp` does (`settledFenceStatus`), then reads the VM again.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
+- [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
+      and /proc, matching qemu's `-pidfile` to the instance, never from
+      `limactl list`, which stats every mount's location, so a dead view reads
+      there as stopped and a hung one blocks; the inside half reads the ssh port
+      from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
+      pid recycled to another instance's qemu is not taken for this one. A force
+      stop through `lima.stop` SIGKILLs a qemu still running after it.
 - [x] Supervision: every few seconds while the VM is up, on its own timer from
       the moment the view is mounted or adopted, the helper checks that
       `fuseview` still runs and probes the mount with `stat --file-system` in a
@@ -299,22 +306,19 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       when the session's shell returns (which then leaves the stop to the
       helper) and by the next `start`, which clears it. The helper writes its
       record, not ready, before it mounts the view, so a second `start` waits
-      for it rather than starting a second helper. The helper and the inside
-      half tell whether the VM runs from `qemu.pid` and /proc, matching qemu's
-      `-pidfile` to the instance, never `limactl list`, which a dead view reads
-      as stopped and a hung one blocks; the inside half reads the ssh port from
-      Lima's `ssh.config`. A view that exits or hangs while no helper runs is
-      caught by the next `start`, `stop` or `remove`, before it asks Lima
-      anything: it is abandoned as the helper would, and the VM force stopped,
-      with its reason, if its qemu still runs. Until then the guest waits on it,
-      and nothing leaks. A `start` that finds a running VM whose view is gone
-      stops it and boots it fresh. Lima is asked about one instance at a time,
-      and `list` names a failed unwatched view without asking it, so one
-      sandbox's hung view cannot stall another's; Lima's network reconcile still
-      inspects every instance, so `start`, `stop` and `remove` refuse, naming
-      the sandbox, while another's view hangs with no helper. `doctor` warns
-      when fusectl is not mounted. The helper's guest commands run from `/`, so
-      Lima's workdir lookup does not go through the view.
+      for it rather than starting a second helper. A view that exits or hangs
+      while no helper runs is caught by the next `start`, `stop` or `remove`,
+      before it asks Lima anything: it is abandoned as the helper would, and the
+      VM force stopped, with its reason, if its qemu still runs. Until then the
+      guest waits on it, and nothing leaks. A `start` that finds a running VM
+      whose view is gone stops it and boots it fresh. Lima is asked about one
+      instance at a time, and `list` names a failed unwatched view without
+      asking it, so one sandbox's hung view cannot stall another's; Lima's
+      network reconcile still inspects every instance, so `start`, `stop` and
+      `remove` refuse, naming the sandbox, while another's view hangs with no
+      helper. `doctor` warns when fusectl is not mounted. The helper's guest
+      commands run from `/`, so Lima's workdir lookup does not go through the
+      view.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 
