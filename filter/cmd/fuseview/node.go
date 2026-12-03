@@ -41,6 +41,7 @@ var (
 	_ fs.NodeOpener     = (*node)(nil)
 	_ fs.NodeCreater    = (*node)(nil)
 	_ fs.NodeMkdirer    = (*node)(nil)
+	_ fs.NodeMknoder    = (*node)(nil)
 	_ fs.NodeSymlinker  = (*node)(nil)
 	_ fs.NodeLinker     = (*node)(nil)
 	_ fs.NodeUnlinker   = (*node)(nil)
@@ -242,6 +243,21 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	return n.make(ctx, name, out, func(directory int) error {
 		return unix.Mkdirat(directory, name, mode)
+	})
+}
+
+// Mknod makes only FIFOs and sockets, and refuses a name above a masked entry
+// too, as Symlink does. Device nodes are refused.
+func (n *node) Mknod(ctx context.Context, name string, mode uint32, device uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	kind := mode & syscall.S_IFMT
+	if kind != syscall.S_IFIFO && kind != syscall.S_IFSOCK {
+		return nil, syscall.EPERM
+	}
+	if n.view.rules.Pinned(n.child(name)) {
+		return nil, syscall.EACCES
+	}
+	return n.make(ctx, name, out, func(directory int) error {
+		return unix.Mknodat(directory, name, mode, 0)
 	})
 }
 

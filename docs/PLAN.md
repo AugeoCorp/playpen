@@ -294,7 +294,10 @@ What the rule means:
 - Symlinked folders above an entry aren't followed, so list the real path.
 - Masking a symlink hides only the link: list the target too.
 - A deleted file follows its last name; if that was masked it stays unreadable.
-- Files moved out of the project lose access.
+- A file the guest holds open can't be read or written where it now lives after
+  the host moves it onto a masked path or out of the project. The guest's own
+  kernel may still serve its cached copy of the old contents, and the guest's
+  writes never reach the host.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests

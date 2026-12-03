@@ -124,7 +124,7 @@ async function loadConfig(sb: Sandbox): Promise<{
 	if (rejected.length > 0) {
 		throw new Error(
 			`cannot honour these \`masked\` entries, so the guest would read them: ${rejected.map((bad) => escapeUnshowable(JSON.stringify(bad))).join(", ")}\n` +
-				"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs, no leading or trailing spaces",
+				"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
 		);
 	}
 	for (const bad of rejectedMounts) {
@@ -625,14 +625,12 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
-	const found = await lima.get(sb.instance);
-	const template = found ? await renderTemplate(sb) : undefined;
-	// Read again: loading the config can wait on its trust prompt for as long as
-	// the person takes, and a VM that stopped meanwhile is checked as stopped.
-	const existing = found && (await lima.get(sb.instance));
+	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
-	if (existing && template) {
+	let template: Template | null = null;
+	if (existing) {
+		template = await renderTemplate(sb);
 		const reason =
 			(await changedTemplate(sb, template)) ??
 			(await changedMounts(sb, template)) ??
