@@ -159,7 +159,7 @@ guesses about future changes are not work on their own.
 
 Masked paths are not in the mount: the guest can only read or write a file whose
 current path is inside the project and not masked. Nothing past that rule gets
-guarded. A mask is not a privacy control; never call masked entries hidden.
+guarded.
 
 ## Do Not Relitigate
 
