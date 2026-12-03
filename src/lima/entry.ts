@@ -9,11 +9,6 @@ export function entryPattern(entry: Record<string, unknown>): RegExp {
 	return new RegExp(`\\{\\s*${fieldsPattern(entry)}\\s*\\}`, "g");
 }
 
-/** An entry whose first fields are these, whatever follows them. */
-export function entryStartPattern(fields: Record<string, unknown>): RegExp {
-	return new RegExp(`\\{\\s*${fieldsPattern(fields)}\\s*[,}]`, "g");
-}
-
 function fieldsPattern(fields: Record<string, unknown>): string {
 	return Object.entries(fields)
 		.map(([key, value]) => `${jsonPattern(key)}\\s*:\\s*${jsonPattern(value)}`)

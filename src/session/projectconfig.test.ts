@@ -74,10 +74,20 @@ test("rejects non-strings rather than coercing them", () => {
 	assert.deepEqual(r.rejected, ["42", "null"]);
 });
 
-test("strips trailing slashes and dot segments", () => {
-	assert.deepEqual(validateMasks(["target/", "./dist"]).masked, [
-		"target",
-		"dist",
+test("rejects an entry not in normal form rather than cleaning it", () => {
+	const r = validateMasks([
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target/",
+		"node_modules",
+	]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, [
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target/",
 	]);
 });
 
