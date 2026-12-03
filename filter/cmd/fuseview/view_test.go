@@ -396,6 +396,20 @@ func TestView(t *testing.T) {
 			}
 		})
 
+		t.Run("stop reading once the host renames them onto a masked entry, writes and removes them", func(t *testing.T) {
+			project := newProject(t, map[string]string{"draft": "public"})
+			view := mountView(t, project, ".env")
+			open := openView(t, filepath.Join(view, "draft"), os.O_RDONLY)
+
+			hostRename(t, project, "draft", ".env")
+			hostWrite(t, project, ".env", secret)
+			hostRemove(t, project, ".env")
+
+			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
+				t.Errorf("read %d bytes after the removal, want it refused (error: %v)", count, err)
+			}
+		})
+
 		t.Run("stop reading once the host moves them into a masked directory", func(t *testing.T) {
 			project := newProject(t, map[string]string{"draft": "public", "secrets/key": secret})
 			view := mountView(t, project, "secrets")
@@ -563,12 +577,12 @@ func TestView(t *testing.T) {
 	})
 
 	// The host renames a fresh public draft onto .env, writes the secret
-	// into it there and moves it on into secrets, while readers hold the
-	// draft open. Only the recheck of open files around each read stands
-	// between them and the secret.
+	// into it there and removes it, while readers hold the draft open. Only
+	// the recheck of open files around each read stands between them and the
+	// secret.
 	t.Run("reads no secret while the host renames open files onto a masked entry", func(t *testing.T) {
-		project := newProject(t, map[string]string{"secrets/key": secret})
-		view := mountView(t, project, ".env", "secrets")
+		project := newProject(t, map[string]string{"readme": "public"})
+		view := mountView(t, project, ".env")
 		deadline := time.Now().Add(2 * time.Second)
 		var reads, leaks atomic.Int64
 		var group sync.WaitGroup
@@ -578,7 +592,7 @@ func TestView(t *testing.T) {
 				hostWrite(t, project, "draft", "public")
 				hostRename(t, project, "draft", ".env")
 				hostWrite(t, project, ".env", secret)
-				hostRename(t, project, ".env", "secrets/old")
+				hostRemove(t, project, ".env")
 			}
 		})
 		for range 4 {
@@ -757,5 +771,12 @@ func hostLink(t *testing.T, project, from, to string) {
 	t.Helper()
 	if err := os.Link(filepath.Join(project, from), filepath.Join(project, to)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func hostRemove(t *testing.T, project, name string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(project, name)); err != nil {
+		t.Error(err)
 	}
 }
