@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, unlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
-import { capture } from "../sh.ts";
+import { type CaptureResult, capture } from "../sh.ts";
 import { sleep } from "../time.ts";
 import { fuseviewBinary } from "./build.ts";
 import {
@@ -28,6 +28,10 @@ export async function startView(
 ): Promise<View> {
 	const binary = await fuseviewBinary();
 	const paths = viewPaths(sandbox);
+	// A view that was killed leaves its mount behind disconnected, and then
+	// every call at the mountpoint, mkdir's included, fails with ENOTCONN.
+	// Nothing is mounted there on most starts, so a failure here says nothing.
+	await unmountLazily(paths.mount).catch(() => {});
 	await mkdir(paths.mount, { recursive: true, mode: 0o700 });
 	// Detached and its own process group, so it outlives a helper that is
 	// killed, as the VM does; the next helper adopts it. Its stderr is the
@@ -93,10 +97,14 @@ async function stop(sandbox: string, record: ViewRecord): Promise<void> {
 	const paths = viewPaths(sandbox);
 	if (!(await signalled(record, "SIGTERM"))) {
 		await signalled(record, "SIGKILL");
-		const lazy = await capture("fusermount3", ["-u", "-z", paths.mount]);
+		const lazy = await unmountLazily(paths.mount);
 		if (lazy.code !== 0) console.error(lazy.stderr.trim());
 	}
 	await unlink(paths.record).catch(() => {});
+}
+
+function unmountLazily(mount: string): Promise<CaptureResult> {
+	return capture("fusermount3", ["-u", "-z", mount]);
 }
 
 /** Whether the view was gone, or went within the window after `signal`. */

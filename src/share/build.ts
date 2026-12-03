@@ -9,8 +9,14 @@ import { attach } from "../sh.ts";
 /** The Go module the view is built from, in this checkout of playpen. */
 const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
 
+/**
+ * Only `filter/`'s own module, as `go.sum` pins it: a `go.work` above the
+ * checkout, or a `GOFLAGS` the user set, would otherwise change what is built.
+ */
+const MODULE_ONLY = { GOWORK: "off", GOFLAGS: "-mod=readonly" };
+
 /** A built binary's name; the hash is of the source it was built from. */
-const BUILT = /^fuseview-[0-9a-f]+$/;
+const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
 
 /**
  * Where `.github/workflows/fuseview.yml` publishes each build, as a release
@@ -108,7 +114,10 @@ export function buildFuseview(output: string): Promise<number> {
 			output,
 			"./cmd/fuseview",
 		],
-		{ cwd: FILTER_DIR, env: { ...process.env, CGO_ENABLED: "0" } },
+		{
+			cwd: FILTER_DIR,
+			env: { ...process.env, ...MODULE_ONLY, CGO_ENABLED: "0" },
+		},
 	);
 }
 
@@ -246,7 +255,7 @@ async function removeOlderBuilds(current: string): Promise<void> {
 	const names = await readdir(dir);
 	await Promise.all(
 		names
-			.filter((name) => BUILT.test(name) && name !== current)
+			.filter((name) => BUILT_BINARY.test(name) && name !== current)
 			.map((name) => unlink(join(dir, name)).catch(() => {})),
 	);
 }

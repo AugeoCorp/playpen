@@ -228,7 +228,10 @@ branch.
 
 The contract: the guest never reads a masked path, whatever the host does at it.
 Content the host puts under an unmasked name, a secret moved out of a masked
-path included, is outside it.
+path included, is outside it. So is a VM that is already running when masks are
+added: they take effect at its next start, and `start` warns until then. A
+sandbox whose clone still shares the project directly is never booted with
+masks; `start` refuses and says to rebuild it.
 
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder
@@ -265,15 +268,16 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       `*.go`, `go.mod` and `go.sum`, and `.gitattributes` keeps `filter/` out of
       line-ending conversion, so every clone of a commit names the same release.
       It publishes `fuseview-linux-amd64`, built by the same `buildFuseview()`
-      as a local build (static, `-trimpath -buildvcs=false -ldflags=-s -w`), so
-      both give the same bytes from the same source and Go, and its
-      `SHA256SUMS`. Integrity failures stop the start: a checksum mismatch, or a
-      `SHA256SUMS` that lacks the binary or lists one that is missing.
-      Availability failures, no release for this host or source, GitHub
-      unreachable or answering an error, say why on stderr and build with the
-      `go` on PATH. `doctor` says which of the three a masked start will use. We
-      trust this repo's releases, which means Actions and anyone with write
-      access: the checksum catches a corrupted download, not a compromised repo.
+      as a local build (static, `-trimpath -buildvcs=false -ldflags=-s -w`, with
+      `GOWORK=off GOFLAGS=-mod=readonly`), so both give the same bytes from the
+      same source and Go, and its `SHA256SUMS`. Integrity failures stop the
+      start: a checksum mismatch, or a `SHA256SUMS` that lacks the binary or
+      lists one that is missing. Availability failures, no release for this host
+      or source, GitHub unreachable or answering an error, say why on stderr and
+      build with the `go` on PATH. `doctor` says which of the three a masked
+      start will use. We trust this repo's releases, which means Actions and
+      anyone with write access: the checksum catches a corrupted download, not a
+      compromised repo.
 - [ ] A linux/arm64 release.
 
 Outside the contract, known limits of the view accepted for now:
