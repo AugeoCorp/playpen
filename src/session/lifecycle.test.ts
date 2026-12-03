@@ -170,6 +170,7 @@ mock.module("../lima/client.ts", {
 			await mkdir(join(limaHome, target), { recursive: true });
 			const path = join(limaHome, target, "lima.yaml");
 			await writeFile(path, '{"mounts": []}\n', "utf8");
+			await heldLimaYaml?.close();
 			heldLimaYaml = await open(path, "r");
 		},
 		async runScript(_instance: string, script: string) {
