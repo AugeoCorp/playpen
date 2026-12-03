@@ -110,8 +110,12 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   catch.
 - Whether a sandbox shares a view is fixed when it is made, so a project that
   gains its first mask or loses its last is offered a rebuild, as is every
-  sandbox masked before the view existed, once. A different set of masked paths
-  takes effect when the VM next boots: `playpen stop && playpen start`.
+  sandbox masked before the view existed. The offer repeats on every start until
+  it is taken. Until then a stopped sandbox with masks does not start, since the
+  guest would read its masked paths, and one already running keeps running with
+  a warning.
+- The one exception to the guard: masks added or changed while the VM runs take
+  effect at its next start, `playpen stop && playpen start`.
 - If the view exits or stops responding, playpen force-stops the VM, since the
   guest has no project without it, and says why when the session's shell returns
   and again at the next `start`.

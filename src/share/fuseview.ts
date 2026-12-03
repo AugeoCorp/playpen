@@ -129,8 +129,10 @@ async function stop(sandbox: string, record: ViewRecord): Promise<void> {
 }
 
 /**
- * A view that was killed, or died, leaves its mount behind disconnected. It is
- * unmounted so the next view can mount at the same place.
+ * A view that was killed, or died, leaves its mount behind disconnected, and
+ * then every call at the mountpoint, mkdir's included, fails with ENOTCONN. It
+ * is unmounted lazily so the next view can mount at the same place. Read from
+ * mountinfo, which a dead mount does not block.
  */
 async function unmountLeftover(mountpoint: string): Promise<void> {
 	if ((await mountAt(mountpoint)) === undefined) return;

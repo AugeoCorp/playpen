@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it, mock } from "node:test";
-import type { View } from "../share/view.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { type View, viewPaths } from "../share/view.ts";
 
 /** Everything the helper asked of the view, in order. */
 const calls: string[] = [];
@@ -35,18 +38,76 @@ mock.module("../share/platform.ts", {
 const { viewForBoot } = await import("./helper.ts");
 
 const SANDBOX = "project-0123abcd";
+const INSTANCE = "playpen-project-0123abcd";
 const REQUEST = { project: "/home/me/api", masked: [".env", "secrets"] };
 
 describe("viewForBoot()", () => {
+	let root: string;
+	const saved = { xdg: process.env.XDG_DATA_HOME, lima: process.env.LIMA_HOME };
+
 	beforeEach(() => {
 		calls.length = 0;
 		running = undefined;
 		mock.method(console, "error", () => {});
 	});
 
+	beforeEach(async () => {
+		root = await mkdtemp(join(tmpdir(), "playpen-viewforboot-"));
+		process.env.XDG_DATA_HOME = join(root, "data");
+		process.env.LIMA_HOME = join(root, "lima");
+	});
+
+	afterEach(async () => {
+		process.env.XDG_DATA_HOME = saved.xdg;
+		process.env.LIMA_HOME = saved.lima;
+		await rm(root, { recursive: true, force: true });
+	});
+
+	/** The clone's lima.yaml, holding just the project's share. */
+	async function cloneShares(share: object): Promise<void> {
+		await mkdir(join(root, "lima", INSTANCE), { recursive: true });
+		await writeFile(
+			join(root, "lima", INSTANCE, "lima.yaml"),
+			`{"mounts": ${JSON.stringify([share])}}\n`,
+		);
+	}
+
+	describe("when no view is asked for", () => {
+		describe("with a clone that shares the project itself", () => {
+			beforeEach(async () => {
+				await cloneShares({ location: "/home/me/api", writable: true });
+			});
+
+			it("boots with no view", async () => {
+				const view = await viewForBoot(SANDBOX, INSTANCE, undefined, false);
+				assert.equal(view, undefined);
+				assert.deepEqual(calls, []);
+			});
+		});
+
+		describe("with a clone that shares the view's mountpoint", () => {
+			beforeEach(async () => {
+				await cloneShares({
+					location: viewPaths(SANDBOX).mount,
+					mountPoint: "/home/me/api",
+					writable: true,
+				});
+			});
+
+			it("refuses rather than show the guest an empty directory, saying how to rebuild", async () => {
+				await assert.rejects(viewForBoot(SANDBOX, INSTANCE, undefined, false), {
+					message:
+						`${INSTANCE} shares the masking view's mountpoint, but no view was asked for, so the guest would see an empty directory\n` +
+						"  rebuild it: playpen remove --yes && playpen start",
+				});
+				assert.deepEqual(calls, []);
+			});
+		});
+	});
+
 	describe("when the VM boots fresh", () => {
 		it("starts a view of the project with the requested masks", async () => {
-			await viewForBoot(SANDBOX, REQUEST, false);
+			await viewForBoot(SANDBOX, INSTANCE, REQUEST, false);
 			assert.deepEqual(calls, [
 				"start a view of /home/me/api masking .env, secrets",
 			]);
@@ -58,7 +119,7 @@ describe("viewForBoot()", () => {
 			});
 
 			it("stops it before starting one with the masks asked for now", async () => {
-				await viewForBoot(SANDBOX, REQUEST, false);
+				await viewForBoot(SANDBOX, INSTANCE, REQUEST, false);
 				assert.deepEqual(calls, [
 					"stop the old view",
 					"start a view of /home/me/api masking .env, secrets",
@@ -74,7 +135,7 @@ describe("viewForBoot()", () => {
 			});
 
 			it("adopts that view and starts none", async () => {
-				const view = await viewForBoot(SANDBOX, REQUEST, true);
+				const view = await viewForBoot(SANDBOX, INSTANCE, REQUEST, true);
 				assert.equal(view, running);
 				assert.deepEqual(calls, []);
 			});
@@ -82,7 +143,7 @@ describe("viewForBoot()", () => {
 
 		describe("without its view", () => {
 			it("refuses, saying how to restart the sandbox", async () => {
-				await assert.rejects(viewForBoot(SANDBOX, REQUEST, true), {
+				await assert.rejects(viewForBoot(SANDBOX, INSTANCE, REQUEST, true), {
 					message:
 						"the masking view this VM was started with is gone, so the guest has no project\n" +
 						"  restart it: playpen stop && playpen start",

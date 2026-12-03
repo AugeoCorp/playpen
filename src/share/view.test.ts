@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { readViewRequest, viewPaths, writeViewRequest } from "./view.ts";
+import {
+	namesViewMount,
+	readViewRequest,
+	viewPaths,
+	writeViewRequest,
+} from "./view.ts";
 
 const SANDBOX = "project-0123abcd";
 
@@ -19,6 +24,22 @@ describe("view", () => {
 	afterEach(async () => {
 		process.env.XDG_DATA_HOME = saved;
 		await rm(root, { recursive: true, force: true });
+	});
+
+	describe("namesViewMount()", () => {
+		it("finds a share whose location is the view's mountpoint", () => {
+			const limaYaml = `{"mounts": ${JSON.stringify([
+				{ location: viewPaths(SANDBOX).mount, mountPoint: "/home/me/api" },
+			])}}`;
+			assert.equal(namesViewMount(limaYaml, SANDBOX), true);
+		});
+
+		it("finds none where the view's path is only a mountPoint", () => {
+			const limaYaml = `{"mounts": ${JSON.stringify([
+				{ location: "/home/me/api", mountPoint: viewPaths(SANDBOX).mount },
+			])}}`;
+			assert.equal(namesViewMount(limaYaml, SANDBOX), false);
+		});
 	});
 
 	describe("readViewRequest()", () => {
@@ -46,6 +67,29 @@ describe("view", () => {
 			it("asks for no view once start withdraws it", async () => {
 				await writeViewRequest(SANDBOX, undefined);
 				assert.equal(await readViewRequest(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a request that is not JSON", () => {
+			beforeEach(async () => {
+				await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
+				await writeFile(viewPaths(SANDBOX).request, '{"project": ');
+			});
+
+			it("refuses it, naming the file, rather than masking nothing", async () => {
+				await assert.rejects(readViewRequest(SANDBOX), (err: Error) =>
+					err.message.startsWith(`${viewPaths(SANDBOX).request}: `),
+				);
+			});
+		});
+
+		describe("with a request that cannot be read", () => {
+			beforeEach(async () => {
+				await mkdir(viewPaths(SANDBOX).request, { recursive: true });
+			});
+
+			it("refuses rather than asking for no view", async () => {
+				await assert.rejects(readViewRequest(SANDBOX), { code: "EISDIR" });
 			});
 		});
 

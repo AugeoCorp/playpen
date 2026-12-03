@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { isLive } from "../session/proc.ts";
-import type { View } from "./view.ts";
+import type { View, ViewRecord } from "./view.ts";
 
 /** The fake `fuseview` the module under test is handed in place of a build. */
 let binary = "";
@@ -48,6 +48,7 @@ const { readViewRecord, writeViewRecord } = await import("./view.ts");
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
 const SERVES = `#!/bin/sh
 echo "$@" > "$(dirname "$0")/args"
+echo mount >> "$(dirname "$0")/events"
 touch "$(dirname "$0")/mounted"
 trap 'rm "$(dirname "$0")/mounted"; exit 0' TERM
 echo ready
@@ -60,6 +61,27 @@ echo ready
 while :; do sleep 0.05; done
 `;
 
+/**
+ * Says it is mounted, then ignores SIGTERM, as a hung view does. Killed, it
+ * leaves its mount behind.
+ */
+const HANGS = `#!/bin/sh
+touch "$(dirname "$0")/mounted"
+trap '' TERM
+echo ready
+while :; do sleep 0.05; done
+`;
+
+/**
+ * Records each lazy unmount, and fails as the real one does with nothing
+ * mounted there.
+ */
+const FUSERMOUNT = `#!/bin/sh
+echo "fusermount3 $*" >> "$(dirname "$0")/../events"
+echo "fusermount3: entry not found" >&2
+exit 1
+`;
+
 const FAILS = `#!/bin/sh
 echo "fuseview: cannot mount" >&2
 exit 1
@@ -69,17 +91,29 @@ const SANDBOX = "project-0123abcd";
 
 describe("fuseview", () => {
 	let root: string;
-	const saved = process.env.XDG_DATA_HOME;
+	const saved = { xdg: process.env.XDG_DATA_HOME, path: process.env.PATH };
 
 	beforeEach(async () => {
 		root = await mkdtemp(join(tmpdir(), "playpen-fuseview-"));
 		process.env.XDG_DATA_HOME = join(root, "data");
+		await mkdir(join(root, "bin"));
+		await writeFile(join(root, "bin", "fusermount3"), FUSERMOUNT);
+		await chmod(join(root, "bin", "fusermount3"), 0o755);
+		process.env.PATH = `${join(root, "bin")}:${saved.path}`;
+		mock.method(console, "error", () => {});
 	});
 
 	afterEach(async () => {
-		process.env.XDG_DATA_HOME = saved;
+		process.env.XDG_DATA_HOME = saved.xdg;
+		process.env.PATH = saved.path;
+		mock.restoreAll();
 		await rm(root, { recursive: true, force: true });
 	});
+
+	async function events(): Promise<string[]> {
+		const log = await readFile(join(root, "events"), "utf8");
+		return log.trim().split("\n");
+	}
 
 	async function fake(script: string): Promise<void> {
 		binary = join(root, "fuseview");
@@ -140,6 +174,22 @@ describe("fuseview", () => {
 			});
 		});
 
+		describe("over a mount a killed view left behind", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await writeFile(join(root, "mounted"), "");
+			});
+
+			it("first unmounts it lazily, and mounts even when that unmount fails", async () => {
+				const view = await startView(SANDBOX, "/home/me/api", [".env"]);
+				await view.stop();
+				assert.deepEqual(await events(), [
+					`fusermount3 -u -z ${mountpoint()}`,
+					"mount",
+				]);
+			});
+		});
+
 		describe("when fuseview exits before it is mounted", () => {
 			beforeEach(async () => {
 				await fake(FAILS);
@@ -197,6 +247,45 @@ describe("fuseview", () => {
 				await view.kill();
 				assert.equal(await view.alive(), false);
 			});
+		});
+	});
+
+	describe("stop() of a view that ignores SIGTERM", () => {
+		let view: View;
+		let record: ViewRecord | undefined;
+
+		beforeEach(async () => {
+			await fake(HANGS);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+			record = await readViewRecord(SANDBOX);
+			await writeFile(join(root, "events"), "");
+		});
+
+		beforeEach(() => {
+			// Each reading of the clock is a second on, so the ten seconds a
+			// view gets to unmount run out after ten polls.
+			let now = 0;
+			mock.method(Date, "now", () => {
+				now += 1_000;
+				return now;
+			});
+		});
+
+		// So a stop() that leaves it running fails the test rather than hanging
+		// the run, which waits for the view's stderr to close.
+		afterEach(() => {
+			try {
+				if (record !== undefined) process.kill(record.pid, "SIGKILL");
+			} catch {
+				// Gone, as it should be.
+			}
+		});
+
+		it("kills it once its time is up, and unmounts what it left behind", async () => {
+			await view.stop();
+			assert.ok(record !== undefined, "no view was recorded");
+			assert.equal(await isLive(record), false, "the view is still running");
+			assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
 		});
 	});
 

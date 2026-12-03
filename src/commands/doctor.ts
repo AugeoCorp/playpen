@@ -137,6 +137,29 @@ async function checkSocat(): Promise<Check> {
 			};
 }
 
+/**
+ * macOS has no view yet, so a masked project refuses to start there whatever
+ * is installed.
+ */
+async function checkMasking(): Promise<Check[]> {
+	if (process.platform === "darwin") {
+		return [
+			{
+				status: "warn",
+				label: "masked",
+				detail:
+					"not supported on macOS yet; a project with `masked` will not start",
+			},
+		];
+	}
+	return [
+		await checkGo(),
+		await checkDevFuse(),
+		await checkFusermount(),
+		await checkFusectl(),
+	];
+}
+
 /** The first Go that fetches the toolchain a `go.mod` names when its own is older. */
 const MIN_GO_MINOR = 21;
 
@@ -249,10 +272,7 @@ export default defineCommand({
 			await checkLimaHomeFs(),
 			await checkBwrap(),
 			await checkSocat(),
-			await checkGo(),
-			await checkDevFuse(),
-			await checkFusermount(),
-			await checkFusectl(),
+			...(await checkMasking()),
 			await checkInstances(),
 		];
 

@@ -163,9 +163,13 @@ the clone's `lima.yaml` shares the view's mountpoint. The helper mounts the view
 before it spawns the inside half -- qemu shares whatever is at the mountpoint
 when it starts, and bwrap copies the host's mounts as it makes the namespace --
 and stops it after the VM is gone. Killing the helper leaves the view running
-with the VM, like the inside socats, and a reattach adopts it. A fresh boot
-first stops any view a killed helper left behind, and unmounts what a dead one
-left. `fuseview`'s own messages, and the first build of it, land in helper.log.
+with the VM, like the inside socats, and a reattach adopts it; a reattach that
+finds it gone refuses, since qemu holds the dead mount, and says to restart the
+sandbox. A fresh boot first stops any view a killed helper left behind, and
+lazily unmounts what a dead one left at the mountpoint. With no view asked for,
+a clone that shares the mountpoint anyway is refused rather than shown an empty
+directory. `fuseview`'s own messages, and the first build of it, land in
+helper.log.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
 otherwise a dead helper, or a live one, leaves the VM up. On the same pass that

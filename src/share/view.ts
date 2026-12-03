@@ -102,7 +102,8 @@ export async function writeViewRequest(
 }
 
 /**
- * Throws on a file that will not parse rather than reading it as no request:
+ * Only a missing file is no request. Throws on any other read error, and on a
+ * file that will not parse, rather than reading it as no request:
  * that would share an empty mountpoint, or start a sandbox with nothing
  * masked.
  */
@@ -113,12 +114,32 @@ export async function readViewRequest(
 	let raw: string;
 	try {
 		raw = await readFile(path, "utf8");
-	} catch {
-		return undefined;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw err;
 	}
-	const result = viewRequest.safeParse(JSON.parse(raw));
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch (err) {
+		throw new Error(`${path}: ${err instanceof Error ? err.message : err}`);
+	}
+	const result = viewRequest.safeParse(parsed);
 	if (!result.success) throw new Error(describeIssue(result.error, path));
 	return result.data;
+}
+
+/**
+ * Whether the clone's lima.yaml has Lima share this sandbox's view mountpoint
+ * at all. Broader than the project-share entry `start` checks for: with no
+ * view mounted there, any share of it shows the guest an empty directory.
+ * `mountsFor` in session/lifecycle.ts writes each entry as compact JSON,
+ * `location` first.
+ */
+export function namesViewMount(limaYaml: string, sandbox: string): boolean {
+	return limaYaml.includes(
+		`{"location":${JSON.stringify(viewPaths(sandbox).mount)},`,
+	);
 }
 
 /**

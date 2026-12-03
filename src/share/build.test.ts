@@ -20,6 +20,7 @@ import { fuseviewBinary, sourceHash } from "./build.ts";
  */
 const FAKE_GO = `#!/bin/sh
 echo "$PWD $*" >> "$FAKE_GO_LOG"
+echo "GOWORK=$GOWORK GOFLAGS=$GOFLAGS" > "$FAKE_GO_LOG.env"
 [ "$FAKE_GO_FAILS" = 1 ] && exit 1
 while [ "$1" != -o ]; do shift; done
 echo built > "$2"
@@ -53,6 +54,12 @@ describe("build", () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
+	/** Assigning `undefined` to `process.env` stores the string "undefined". */
+	function restore(name: string, value: string | undefined): void {
+		if (value === undefined) delete process.env[name];
+		else process.env[name] = value;
+	}
+
 	function binDir(): string {
 		return join(root, "data", "playpen", "share", "bin");
 	}
@@ -78,13 +85,45 @@ describe("build", () => {
 				assert.equal(await readFile(binary, "utf8"), "built\n");
 			});
 
-			it("builds from filter/, with the go on PATH", async () => {
+			it("builds from filter/, with the go on PATH, without a VCS stamp or local paths", async () => {
 				const filter = new URL("../../filter", import.meta.url).pathname;
 				const [cwd, ...args] = (await readFile(builds, "utf8"))
 					.trim()
 					.split(" ");
 				assert.equal(cwd, filter);
-				assert.deepEqual([args[0], args.at(-1)], ["build", "./cmd/fuseview"]);
+				assert.deepEqual(args, [
+					"build",
+					"-trimpath",
+					"-buildvcs=false",
+					"-o",
+					`${binary}.${process.pid}.tmp`,
+					"./cmd/fuseview",
+				]);
+			});
+		});
+
+		describe("with a go.work and GOFLAGS set outside playpen", () => {
+			const outside = {
+				goWork: process.env.GOWORK,
+				goFlags: process.env.GOFLAGS,
+			};
+
+			beforeEach(async () => {
+				process.env.GOWORK = "/home/me/go.work";
+				process.env.GOFLAGS = "-mod=mod";
+				await fuseviewBinary();
+			});
+
+			afterEach(() => {
+				restore("GOWORK", outside.goWork);
+				restore("GOFLAGS", outside.goFlags);
+			});
+
+			it("builds filter/'s own module alone, as go.sum pins it", async () => {
+				assert.equal(
+					await readFile(`${builds}.env`, "utf8"),
+					"GOWORK=off GOFLAGS=-mod=readonly\n",
+				);
 			});
 		});
 
