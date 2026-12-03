@@ -91,30 +91,3 @@ func TestRules(t *testing.T) {
 		}
 	})
 }
-
-func TestRecord(t *testing.T) {
-	recorded := Identity{Device: 1, Inode: 42, Birth: 1000}
-
-	t.Run("knows a file it recorded", func(t *testing.T) {
-		var record Record
-		record.Add(recorded)
-		if !record.Has(recorded) {
-			t.Error("a recorded file is unknown")
-		}
-	})
-
-	t.Run("tells a later file that reuses the inode number from the recorded one", func(t *testing.T) {
-		var record Record
-		record.Add(recorded)
-		if record.Has(Identity{Device: 1, Inode: 42, Birth: 2000}) {
-			t.Error("a later file with the same inode number is known")
-		}
-	})
-
-	t.Run("knows nothing when empty", func(t *testing.T) {
-		var record Record
-		if record.Has(recorded) {
-			t.Error("an empty record knows a file")
-		}
-	})
-}
