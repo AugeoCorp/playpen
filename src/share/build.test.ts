@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { fuseviewBinary, sourceHash } from "./build.ts";
+import { buildFuseview, fuseviewBinary, sourceHash } from "./build.ts";
 
 /**
  * A `go` that records each build and writes the `-o` file, or fails when the
@@ -69,11 +69,12 @@ describe("build", () => {
 		return log.split("\n").filter((line) => line !== "").length;
 	}
 
-	describe("fuseviewBinary()", () => {
+	describe("buildFuseview()", () => {
 		describe("on first use", () => {
 			let binary: string;
 
 			beforeEach(async () => {
+				await buildFuseview();
 				binary = await fuseviewBinary();
 			});
 
@@ -111,7 +112,7 @@ describe("build", () => {
 			beforeEach(async () => {
 				process.env.GOWORK = "/home/me/go.work";
 				process.env.GOFLAGS = "-mod=mod";
-				await fuseviewBinary();
+				await buildFuseview();
 			});
 
 			afterEach(() => {
@@ -129,11 +130,11 @@ describe("build", () => {
 
 		describe("when the source was built before", () => {
 			beforeEach(async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 			});
 
 			it("reuses the build", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.equal(await buildCount(), 1);
 			});
 		});
@@ -146,6 +147,7 @@ describe("build", () => {
 			});
 
 			it("removes the older builds and leaves another build's temporary file", async () => {
+				await buildFuseview();
 				const binary = await fuseviewBinary();
 				const names = await readdir(binDir());
 				assert.deepEqual(names.sort(), [
@@ -161,13 +163,13 @@ describe("build", () => {
 			});
 
 			it("rejects, saying the build failed", async () => {
-				await assert.rejects(fuseviewBinary(), {
+				await assert.rejects(buildFuseview(), {
 					message: "cannot build the masking view: go build exited 1",
 				});
 			});
 
 			it("leaves no binary for the next start to take as built", async () => {
-				await fuseviewBinary().catch(() => {});
+				await buildFuseview().catch(() => {});
 				assert.deepEqual(await readdir(binDir()), []);
 			});
 		});
@@ -178,7 +180,16 @@ describe("build", () => {
 			});
 
 			it("rejects, naming the Go it needs", async () => {
-				await assert.rejects(fuseviewBinary(), /needs `go` 1\.21 or newer/);
+				await assert.rejects(buildFuseview(), /needs `go` 1\.21 or newer/);
+			});
+		});
+	});
+
+	describe("fuseviewBinary()", () => {
+		describe("before a build", () => {
+			it("refuses rather than build, since only start builds", async () => {
+				await assert.rejects(fuseviewBinary(), /playpen start builds it/);
+				assert.equal(await buildCount(), 0);
 			});
 		});
 	});

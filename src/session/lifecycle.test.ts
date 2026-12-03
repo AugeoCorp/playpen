@@ -8,6 +8,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	unlink,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,6 +50,8 @@ let helperEgress = true;
 let helperUnbound: PortForward[] = [];
 /** Whether the fake fence has been brought up already in this test. */
 let fenced = false;
+/** When start built the view, if it did. */
+let viewBuilt: "before the fence" | "after the fence" | undefined;
 /** The masks of the view the fake says is running, if one is. */
 let viewMasks: string[] | undefined;
 
@@ -71,6 +74,9 @@ mock.module("../share/platform.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
+		async prepareView() {
+			viewBuilt = fenced ? "after the fence" : "before the fence";
+		},
 		liveView: async () =>
 			viewMasks === undefined
 				? undefined
@@ -135,9 +141,13 @@ mock.module("../lima/client.ts", {
 		remove: async () => {
 			calls.push("delete the VM");
 		},
-		async setMemory(_name: string, gib: number) {
+		async setMemory(name: string, gib: number) {
 			calls.push(`set memory to ${gib}GiB`);
 			instanceMemory = gib * GIB;
+			const path = join(limaHome, name, "lima.yaml");
+			const yaml = await readFile(path, "utf8").catch(() => undefined);
+			if (yaml !== undefined)
+				await writeFile(path, `${asLimaEdits(JSON.parse(yaml))}\n`, "utf8");
 		},
 		async clone(_source: string, target: string) {
 			instanceMemory = 8 * GIB;
@@ -166,6 +176,19 @@ mock.module("../lima/client.ts", {
 		},
 	},
 });
+
+/**
+ * How `limactl edit` (Lima 2.2.0) re-emits a lima.yaml written as JSON: one
+ * line, a space after each colon and comma, keys in the same order.
+ */
+function asLimaEdits(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(asLimaEdits).join(", ")}]`;
+	if (typeof value === "object" && value !== null)
+		return `{${Object.entries(value)
+			.map(([key, field]) => `${JSON.stringify(key)}: ${asLimaEdits(field)}`)
+			.join(", ")}}`;
+	return JSON.stringify(value);
+}
 
 function guestStep(script: string): string {
 	if (script.includes('"$HOME/.claude"')) return "ready ~/.claude";
@@ -202,6 +225,7 @@ async function sandboxFor(
 	asked.length = 0;
 	answer = false;
 	viewMasks = undefined;
+	viewBuilt = undefined;
 	t.after(async () => {
 		process.env.XDG_DATA_HOME = before.xdg;
 		process.env.LIMA_HOME = before.lima;
@@ -440,6 +464,43 @@ test("a running sandbox whose view masks the same paths says nothing of a restar
 	await run();
 	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
 	assert.doesNotMatch(lines, /takes it after/);
+});
+
+test("a masked sandbox builds its view before its network helper starts, so no helper is left building", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	assert.equal(viewBuilt, "before the fence");
+});
+
+test("a sandbox with no masks builds no view", async (t) => {
+	const { run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	assert.equal(viewBuilt, undefined);
+});
+
+const MASKED_SIXTEEN =
+	'export default { memory: 16, masked: ["node_modules"] };';
+
+test("a new masked sandbox with a memory asks for its view, though setting the memory respaced Lima's mounts", async (t) => {
+	const { sb, run } = await sandboxFor(t, MASKED_SIXTEEN);
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
+});
+
+test("a stopped masked sandbox whose memory respaced Lima's mounts starts through its view rather than being refused", async (t) => {
+	const { sb, run } = await sandboxFor(t, MASKED_SIXTEEN);
+	await run();
+	await unlink(join(shareDirOf(sb), "share.json"));
+	status = "Stopped";
+	fenced = false;
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
 });
 
 const SIXTEEN = "export default { memory: 16 };";

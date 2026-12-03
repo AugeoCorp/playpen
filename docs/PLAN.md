@@ -252,10 +252,10 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
       reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `fuseview` is
-      built from `filter/` on first use, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
-      the project directly, as before.
+      `share.json`, as it asks for a policy in `policy.json`. `start` builds
+      `fuseview` from `filter/` on first use, before it spawns the helper, with
+      the `go` on PATH, into `<data>/share/bin/fuseview-<source hash>`. A
+      project with no masks shares the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
