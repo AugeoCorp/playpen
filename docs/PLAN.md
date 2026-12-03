@@ -348,8 +348,7 @@ What the rule means:
   writes `x`.
 - Symlinked folders above an entry aren't followed, so list the real path.
 - Masking a symlink hides only the link: list the target too.
-- A deleted file follows its last name, as `/proc` reports it: with ` (deleted)`
-  on the end.
+- A deleted file follows its last name; if that was masked it stays unreadable.
 - Files moved out of the project lose access.
 - A placeholder's type is the host entry's when the view mounts.
 
