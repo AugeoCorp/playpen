@@ -12,15 +12,44 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	buildFuseview,
+	buildHash,
+	FUSEVIEW_RECIPE,
 	fuseviewBinary,
 	fuseviewName,
 	releaseUnavailable,
-	sourceHash,
 } from "./build.ts";
+
+const FILTER = new URL("../../filter", import.meta.url).pathname;
+
+/**
+ * Files besides `.go`, `go.mod` and `go.sum` that `go build` reads, by
+ * extension: assembly, cgo's sources, SWIG, and linked-in objects.
+ */
+const OTHER_GO_INPUTS = [
+	".c",
+	".cc",
+	".cpp",
+	".cxx",
+	".m",
+	".h",
+	".hh",
+	".hpp",
+	".hxx",
+	".f",
+	".F",
+	".for",
+	".f90",
+	".s",
+	".S",
+	".sx",
+	".swig",
+	".swigcxx",
+	".syso",
+];
 
 /**
  * A `go` that records each build and writes the `-o` file, or fails when the
@@ -46,6 +75,43 @@ function fakeFetch(released: Record<string, string | number>, asked: string[]) {
 			? new Response(null, { status: body })
 			: new Response(body);
 	};
+}
+
+/**
+ * A fetch that accepts the connection and never answers, until its signal
+ * aborts.
+ */
+function silentFetch(asked: string[]) {
+	return (url: string | URL | Request, init?: RequestInit) =>
+		new Promise<Response>((_, reject) => {
+			asked.push(String(url));
+			const signal = init?.signal;
+			if (signal?.aborted) reject(signal.reason);
+			signal?.addEventListener("abort", () => reject(signal.reason));
+		});
+}
+
+/** Every timeout passes at once, as `AbortSignal.timeout` signals it. */
+function timeOutAtOnce(): void {
+	mock.method(AbortSignal, "timeout", () =>
+		AbortSignal.abort(
+			new DOMException(
+				"The operation was aborted due to timeout",
+				"TimeoutError",
+			),
+		),
+	);
+}
+
+/** A 200 whose connection drops partway through the body. */
+function droppedResponse(): Response {
+	const body = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode("partial"));
+			controller.error(new TypeError("terminated"));
+		},
+	});
+	return new Response(body);
 }
 
 function onHost(platform: NodeJS.Platform, arch: NodeJS.Architecture): void {
@@ -117,18 +183,15 @@ describe("build", () => {
 				binary = await fuseviewBinary();
 			});
 
-			it("builds fuseview into the data directory, named for its source", async () => {
-				const hash = await sourceHash(
-					new URL("../../filter", import.meta.url).pathname,
-				);
+			it("builds fuseview into the data directory, named for its source and recipe", async () => {
+				const hash = await buildHash(FILTER, FUSEVIEW_RECIPE);
 				assert.equal(binary, join(binDir(), `fuseview-${hash}`));
 				assert.equal(await readFile(binary, "utf8"), "built\n");
 			});
 
 			it("builds from filter/, with the go on PATH", async () => {
-				const filter = new URL("../../filter", import.meta.url).pathname;
 				const [cwd] = (await readFile(builds, "utf8")).split(" ");
-				assert.equal(cwd, filter);
+				assert.equal(cwd, FILTER);
 			});
 
 			it("builds statically, without build paths or a VCS stamp, as the release does", async () => {
@@ -198,6 +261,37 @@ describe("build", () => {
 			it("does not build", async () => {
 				await buildFuseview();
 				assert.equal(await buildCount(), 0);
+			});
+
+			it("says what it is fetching before it asks", async () => {
+				const errors = mock.method(console, "error", () => {});
+				await buildFuseview();
+				assert.equal(
+					errors.mock.calls[0]?.arguments[0],
+					`fetching the masking view from ${release}`,
+				);
+			});
+
+			describe("when the connection drops partway through the binary", () => {
+				beforeEach(() => {
+					mock.method(globalThis, "fetch", async (url: string) =>
+						url.endsWith("/SHA256SUMS")
+							? new Response(released[url] as string)
+							: droppedResponse(),
+					);
+				});
+
+				it("builds instead, saying why", async () => {
+					const errors = mock.method(console, "error", () => {});
+					await buildFuseview();
+					assert.deepEqual(
+						[errors.mock.calls[1]?.arguments[0], await buildCount()],
+						[
+							`cannot read ${release}/fuseview-linux-amd64: terminated; building the masking view instead`,
+							1,
+						],
+					);
+				});
 			});
 
 			describe("whose SHA256SUMS does not list the binary", () => {
@@ -274,7 +368,7 @@ describe("build", () => {
 				const errors = mock.method(console, "error", () => {});
 				await buildFuseview();
 				assert.equal(
-					errors.mock.calls[0]?.arguments[0],
+					errors.mock.calls[1]?.arguments[0],
 					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com; building the masking view instead`,
 				);
 			});
@@ -282,6 +376,25 @@ describe("build", () => {
 			it("builds instead", async () => {
 				await buildFuseview();
 				assert.equal(await buildCount(), 1);
+			});
+		});
+
+		describe("when GitHub accepts the connection and never answers", () => {
+			beforeEach(() => {
+				mock.method(globalThis, "fetch", silentFetch(asked));
+				timeOutAtOnce();
+			});
+
+			it("gives up after the timeout and builds instead, saying why", async () => {
+				const errors = mock.method(console, "error", () => {});
+				await buildFuseview();
+				assert.deepEqual(
+					[errors.mock.calls[1]?.arguments[0], await buildCount()],
+					[
+						`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: timed out after 30 s; building the masking view instead`,
+						1,
+					],
+				);
 			});
 		});
 
@@ -398,6 +511,20 @@ describe("build", () => {
 			);
 		});
 
+		describe("when GitHub accepts the connection and never answers", () => {
+			beforeEach(() => {
+				mock.method(globalThis, "fetch", silentFetch(asked));
+				timeOutAtOnce();
+			});
+
+			it("names the timeout", async () => {
+				assert.equal(
+					await releaseUnavailable(name),
+					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${name}/SHA256SUMS: timed out after 30 s`,
+				);
+			});
+		});
+
 		describe("on a host other than linux/amd64", () => {
 			beforeEach(() => {
 				onHost("darwin", "arm64");
@@ -412,7 +539,7 @@ describe("build", () => {
 		});
 	});
 
-	describe("sourceHash()", () => {
+	describe("buildHash()", () => {
 		let source: string;
 		let before: string;
 
@@ -421,32 +548,68 @@ describe("build", () => {
 			await mkdir(join(source, "cmd"), { recursive: true });
 			await writeFile(join(source, "go.mod"), "module m\n");
 			await writeFile(join(source, "cmd", "main.go"), "package main\n");
-			before = await sourceHash(source);
+			before = await buildHash(source, FUSEVIEW_RECIPE);
 		});
 
 		it("is the same for the same files", async () => {
-			assert.equal(await sourceHash(source), before);
+			assert.equal(await buildHash(source, FUSEVIEW_RECIPE), before);
 		});
 
 		it("changes when a file's contents change", async () => {
 			await writeFile(join(source, "cmd", "main.go"), "package main\n\n");
-			assert.notEqual(await sourceHash(source), before);
+			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
 		});
 
 		it("changes when a file is renamed", async () => {
 			await rename(join(source, "cmd", "main.go"), join(source, "cmd", "m.go"));
-			assert.notEqual(await sourceHash(source), before);
+			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
 		});
 
 		it("changes when a file is added", async () => {
 			await writeFile(join(source, "go.sum"), "");
-			assert.notEqual(await sourceHash(source), before);
+			assert.notEqual(await buildHash(source, FUSEVIEW_RECIPE), before);
 		});
 
 		it("ignores files the Go build does not read", async () => {
 			await writeFile(join(source, "cmd", "fuseview"), "a stray build");
 			await writeFile(join(source, ".DS_Store"), "");
-			assert.equal(await sourceHash(source), before);
+			assert.equal(await buildHash(source, FUSEVIEW_RECIPE), before);
+		});
+
+		it("changes when the recipe changes", async () => {
+			const recipe = {
+				...FUSEVIEW_RECIPE,
+				env: { ...FUSEVIEW_RECIPE.env, CGO_ENABLED: "1" },
+			};
+			assert.notEqual(await buildHash(source, recipe), before);
+		});
+	});
+
+	describe("filter/", () => {
+		/** buildHash() reads only these; a build input it skipped would leave a stale name. */
+		it("holds no Go build input but .go files, go.mod and go.sum", async () => {
+			const entries = await readdir(FILTER, {
+				recursive: true,
+				withFileTypes: true,
+			});
+			const files = entries.filter((entry) => entry.isFile());
+			const others = files
+				.filter((entry) => OTHER_GO_INPUTS.includes(extname(entry.name)))
+				.map((entry) => entry.name);
+			const embeds = await Promise.all(
+				files
+					.filter((entry) => entry.name.endsWith(".go"))
+					.map(async (entry) => {
+						const path = join(entry.parentPath, entry.name);
+						return /^\/\/go:embed /m.test(await readFile(path, "utf8"))
+							? entry.name
+							: undefined;
+					}),
+			);
+			assert.deepEqual(
+				[others, embeds.filter((name) => name !== undefined)],
+				[[], []],
+			);
 		});
 	});
 });

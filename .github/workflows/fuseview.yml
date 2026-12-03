@@ -36,7 +36,7 @@ jobs:
           node-version-file: "package.json"
 
       # The same name playpen looks for, from the same code: the hash of filter/'s
-      # Go sources.
+      # Go sources and FUSEVIEW_RECIPE.
       - name: Name the release
         id: name
         run: |
@@ -60,7 +60,8 @@ jobs:
           go-version-file: "filter/go.mod"
           cache: false
 
-      # The same recipe as a build on a host: compileFuseview() holds the flags.
+      # The same recipe as a build on a host: compileFuseview() builds
+      # FUSEVIEW_RECIPE.
       - name: Build fuseview for linux/amd64
         if: steps.existing.outputs.released != 'true'
         env:

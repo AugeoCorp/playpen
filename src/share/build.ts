@@ -10,12 +10,27 @@ import { attach } from "../sh.ts";
 const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
 
 /**
- * Only `filter/`'s own module, as `go.sum` pins it: a `go.work` above the
- * checkout, or a `GOFLAGS` the user set, would otherwise change what is built.
+ * The one recipe for `fuseview`, a local build's and the release workflow's.
+ * The same source and Go give the same bytes: static, with no build paths and
+ * no VCS stamp, which also asks git about the checkout and fails when it
+ * belongs to another user. Only `filter/`'s own module, as `go.sum` pins it: a
+ * `go.work` above the checkout, or a `GOFLAGS` the user set, would otherwise
+ * change what is built. It is part of the binary's name, so a change to it
+ * reaches every host's cache and a new release.
  */
-const MODULE_ONLY = { GOWORK: "off", GOFLAGS: "-mod=readonly" };
+export const FUSEVIEW_RECIPE: Recipe = {
+	flags: ["-trimpath", "-buildvcs=false", "-ldflags=-s -w"],
+	target: "./cmd/fuseview",
+	env: { GOWORK: "off", GOFLAGS: "-mod=readonly", CGO_ENABLED: "0" },
+};
 
-/** A built binary's name; the hash is of the source it was built from. */
+export interface Recipe {
+	flags: readonly string[];
+	target: string;
+	env: Readonly<Record<string, string>>;
+}
+
+/** A built binary's name; the hash is of its source and recipe. */
 const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
 
 /**
@@ -31,6 +46,13 @@ const RELEASED_PLATFORM = {
 } as const;
 
 const CHECKSUMS = "SHA256SUMS";
+
+/**
+ * How long one request to GitHub may take, body included, before the view is
+ * built instead: a connection that accepts and never answers would otherwise
+ * hold the start for Node's five-minute defaults.
+ */
+const RELEASE_TIMEOUT_MS = 30_000;
 
 /**
  * A release that could not be had: none for this host, none for this source,
@@ -81,11 +103,11 @@ export async function fuseviewBinary(): Promise<string> {
 }
 
 /**
- * `fuseview-<hash of filter/>`: the binary's file name, and the tag of its
- * release. The release workflow runs this to name what it publishes.
+ * `fuseview-<hash of filter/ and the recipe>`: the binary's file name, and the
+ * tag of its release. The release workflow runs this to name what it publishes.
  */
 export async function fuseviewName(): Promise<string> {
-	return `fuseview-${await sourceHash(FILTER_DIR)}`;
+	return `fuseview-${await buildHash(FILTER_DIR, FUSEVIEW_RECIPE)}`;
 }
 
 export function fuseviewPath(name: string): string {
@@ -97,7 +119,7 @@ export async function releaseUnavailable(
 	name: string,
 ): Promise<string | undefined> {
 	try {
-		await get(`${releaseUrl(name)}/${CHECKSUMS}`);
+		await getChecksums(releaseUrl(name));
 		return undefined;
 	} catch (err) {
 		if (err instanceof Unavailable) return err.message;
@@ -106,37 +128,24 @@ export async function releaseUnavailable(
 }
 
 /**
- * The one recipe for `fuseview`: a local build, and the release workflow's,
- * which runs this. The same source and Go give the same bytes: static, with no
- * build paths and no VCS stamp, which also asks git about the checkout and
- * fails when it belongs to another user. Resolves with go's exit code.
+ * Builds `FUSEVIEW_RECIPE` into `output`: a local build, and the release
+ * workflow's, which runs this. Resolves with go's exit code.
  */
 export function compileFuseview(output: string): Promise<number> {
-	return attach(
-		"go",
-		[
-			"build",
-			"-trimpath",
-			"-buildvcs=false",
-			"-ldflags=-s -w",
-			"-o",
-			output,
-			"./cmd/fuseview",
-		],
-		{
-			cwd: FILTER_DIR,
-			env: { ...process.env, ...MODULE_ONLY, CGO_ENABLED: "0" },
-		},
-	);
+	const { flags, target, env } = FUSEVIEW_RECIPE;
+	return attach("go", ["build", ...flags, "-o", output, target], {
+		cwd: FILTER_DIR,
+		env: { ...process.env, ...env },
+	});
 }
 
 /**
- * The Go build's inputs under `dir`, by path and contents: every `.go` file,
- * `go.mod` and `go.sum`. Anything else, a stray binary or an editor's file,
- * leaves it alone, so a checkout with one still finds the release CI named
- * with this hash.
+ * `recipe`, and the Go build's inputs under `dir` by path and contents: every
+ * `.go` file, `go.mod` and `go.sum`. Anything else, a stray binary or an
+ * editor's file, leaves it alone, so a checkout with one still finds the
+ * release CI named with this hash.
  */
-export async function sourceHash(dir: string): Promise<string> {
+export async function buildHash(dir: string, recipe: Recipe): Promise<string> {
 	const entries = await readdir(dir, { recursive: true, withFileTypes: true });
 	const files = entries
 		.filter((entry) => entry.isFile() && isBuildInput(entry.name))
@@ -148,7 +157,7 @@ export async function sourceHash(dir: string): Promise<string> {
 			content: await readFile(join(dir, file)),
 		})),
 	);
-	const hash = createHash("sha256");
+	const hash = createHash("sha256").update(`${JSON.stringify(recipe)}\0`);
 	sources.forEach(({ file, content }) => {
 		hash.update(`${file}\0${content.length}\0`).update(content);
 	});
@@ -182,14 +191,13 @@ function releaseUrl(name: string): string {
  */
 async function download(name: string, binary: string): Promise<void> {
 	const release = releaseUrl(name);
-	const sums = await get(`${release}/${CHECKSUMS}`);
+	const sums = await getChecksums(release);
 	const expected = checksumFor(RELEASED_PLATFORM.asset, sums.toString("utf8"));
 	if (expected === undefined) {
 		throw new Error(
 			`${release}/${CHECKSUMS} lists no ${RELEASED_PLATFORM.asset}`,
 		);
 	}
-	console.error(`downloading the masking view from ${release}`);
 	const url = `${release}/${RELEASED_PLATFORM.asset}`;
 	const content = await get(url).catch((err: unknown) => {
 		if (err instanceof Unavailable && err.notFound) {
@@ -208,23 +216,42 @@ async function download(name: string, binary: string): Promise<void> {
 	await writeAtomic(binary, content, 0o755);
 }
 
-/** The body; any failure to get one is `Unavailable`, naming the URL. */
+/** The first request to GitHub, so it says what it waits on. */
+function getChecksums(release: string): Promise<Buffer> {
+	console.error(`fetching the masking view from ${release}`);
+	return get(`${release}/${CHECKSUMS}`);
+}
+
+/**
+ * The body; any failure to get one, a timeout included, is `Unavailable`,
+ * naming the URL.
+ */
 async function get(url: string): Promise<Buffer> {
-	let response: Response;
-	try {
-		response = await fetch(url);
-	} catch (err) {
-		// fetch rejects with a bare "fetch failed"; the cause says what did.
-		const reason = err instanceof Error ? (err.cause ?? err.message) : err;
-		throw new Unavailable(`cannot reach ${url}: ${reason}`);
-	}
+	const signal = AbortSignal.timeout(RELEASE_TIMEOUT_MS);
+	const response = await fetch(url, { signal }).catch((err: unknown) => {
+		throw unavailable(`cannot reach ${url}`, err);
+	});
 	if (!response.ok) {
 		throw new Unavailable(
 			`${url} answered HTTP ${response.status}`,
 			response.status === 404,
 		);
 	}
-	return Buffer.from(await response.arrayBuffer());
+	const body = await response.arrayBuffer().catch((err: unknown) => {
+		throw unavailable(`cannot read ${url}`, err);
+	});
+	return Buffer.from(body);
+}
+
+function unavailable(failed: string, err: unknown): Unavailable {
+	if (err instanceof DOMException && err.name === "TimeoutError") {
+		return new Unavailable(
+			`${failed}: timed out after ${RELEASE_TIMEOUT_MS / 1000} s`,
+		);
+	}
+	// fetch rejects with a bare "fetch failed"; the cause says what did.
+	const reason = err instanceof Error ? (err.cause ?? err.message) : err;
+	return new Unavailable(`${failed}: ${reason}`);
 }
 
 /** The hash `sha256sum` printed for `file`, if it is a well-formed one. */
