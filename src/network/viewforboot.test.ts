@@ -6,11 +6,13 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import * as limaReal from "../lima/client.ts";
-import * as shReal from "../sh.ts";
 import { type View, viewPaths, writeViewRequest } from "../share/view.ts";
 import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
+import * as fenceReal from "./fence.ts";
+import { fencePaths, writePolicy } from "./fence.ts";
 import * as gatekeeperReal from "./gatekeeper.ts";
 import { DENY_HOST, type Policy, PROBE_HOST } from "./policy.ts";
+import * as socatReal from "./socat.ts";
 
 const SANDBOX = "project-0123abcd";
 const INSTANCE = "playpen-project-0123abcd";
@@ -82,15 +84,21 @@ mock.module("node:child_process", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		...childProcessReal,
-		/** socat, or bwrap booting the VM inside the fence. */
+		/** bwrap, booting the VM inside the fence; nothing else is spawned. */
 		spawn(command: string) {
-			if (command !== "bwrap") return runs();
+			if (command !== "bwrap") throw new Error(`unexpected spawn: ${command}`);
 			calls.push("boot the VM inside the fence");
 			if (!insideComesUp) return exits();
 			writeFileSync(fencePaths(SANDBOX).ready, "22\n");
 			return runs();
 		},
 	},
+});
+
+mock.module("./socat.ts", {
+	// @ts-expect-error @types/node still types this as `namedExports`, which the
+	// runtime has deprecated. Delete this line once the types catch up.
+	exports: { ...socatReal, spawnSocat: runs },
 });
 
 mock.module("../lima/client.ts", {
@@ -113,17 +121,16 @@ mock.module("../lima/client.ts", {
 	},
 });
 
-mock.module("../sh.ts", {
+mock.module("./fence.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
-		...shReal,
-		/** The pkill of fence leftovers, of which there are none. */
-		capture: async () => ({ code: 0, stdout: "", stderr: "" }),
+		...fenceReal,
+		/** A pkill on the host; none are left in a test. */
+		killFenceLeftovers: async () => {},
 	},
 });
 
-const { fencePaths, writePolicy } = await import("./fence.ts");
 const { runHelper, viewForBoot } = await import("./helper.ts");
 
 describe("helper", () => {
