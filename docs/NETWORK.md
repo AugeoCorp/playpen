@@ -166,12 +166,11 @@ and stops it after the VM is gone. Killing the helper leaves the view running
 with the VM, like the inside socats, and a reattach adopts it; a reattach that
 finds it gone refuses, since qemu holds the dead mount, and says to restart the
 sandbox. A fresh boot first stops any view a killed helper left behind, and
-lazily unmounts whatever a killed view left at the mountpoint. With no view
-asked for, a clone that shares the mountpoint anyway is refused rather than
-shown an empty directory. `fuseview`'s own messages land in helper.log. `start`
-builds it, in the foreground, before it spawns the helper: the helper records
-itself only once its view serves, so one left building by an interrupted start
-would be invisible to the next, which would take its view away mid-boot.
+lazily unmounts whatever a killed view left at the mountpoint. `fuseview`'s own
+messages land in helper.log. `start` builds it, in the foreground, before it
+spawns the helper: the helper records itself only once its view serves, so one
+left building by an interrupted start would be invisible to the next, which
+would take its view away mid-boot.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches

@@ -274,11 +274,9 @@ rather than being skipped or trimmed.
       Only a sandbox Lima reports as `Stopped` is edited; in any other state,
       Broken included, a guest may still be up on the old share, so it is not
       edited: a running one whose guest can read its masked paths is warned and
-      told to restart, and any other is refused. A failed move onto the view
-      refuses the start, so a masked sandbox never boots sharing the project
-      directly; a failed move off it warns and starts, still on the view, which
-      then masks nothing. Whether the view runs is read from `lima.yaml` after
-      the move.
+      told to restart, and any other is refused. A failed move refuses the
+      start, so a masked sandbox never boots sharing the project directly.
+      Whether the view runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
       and /proc, matching qemu's `-pidfile` to the instance, never from
@@ -301,7 +299,10 @@ What the rule means:
 - Symlinked folders above an entry aren't followed, so list the real path.
 - Masking a symlink hides only the link: list the target too.
 - A deleted file follows its last name; if that was masked it stays unreadable.
-- Files moved out of the project lose access.
+- A file the guest holds open can't be read or written where it now lives after
+  the host moves it onto a masked path or out of the project. The guest's own
+  kernel may still serve its cached copy of the old contents, and the guest's
+  writes never reach the host.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests

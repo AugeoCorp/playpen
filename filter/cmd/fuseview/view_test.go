@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,6 +61,25 @@ func TestView(t *testing.T) {
 			}
 			if got := read(t, filepath.Join(project, "readme")); got != "public" {
 				t.Errorf("after the truncate the host's readme holds %q", got)
+			}
+		})
+
+		t.Run("makes a FIFO and a unix socket on the host", func(t *testing.T) {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, ".env")
+			if err := unix.Mkfifo(filepath.Join(view, "fifo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.Listen("unix", filepath.Join(view, "socket"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if mode := lstat(t, filepath.Join(project, "fifo")).Mode(); mode.Type() != os.ModeNamedPipe {
+				t.Errorf("the host's fifo has mode %v, want a named pipe", mode)
+			}
+			if mode := lstat(t, filepath.Join(project, "socket")).Mode(); mode.Type() != os.ModeSocket {
+				t.Errorf("the host's socket has mode %v, want a socket", mode)
 			}
 		})
 
@@ -273,6 +293,13 @@ func TestView(t *testing.T) {
 			{"making a symlink at a masked entry", func(view string) error {
 				return os.Symlink("other", filepath.Join(view, ".env"))
 			}},
+			{"making a FIFO at a masked entry", func(view string) error {
+				return unix.Mkfifo(filepath.Join(view, ".env"), 0o600)
+			}},
+			{"binding a unix socket at a masked entry", func(view string) error {
+				_, err := net.Listen("unix", filepath.Join(view, ".env"))
+				return err
+			}},
 			{"changing a masked entry's mode", func(view string) error {
 				return os.Chmod(filepath.Join(view, ".env"), 0o666)
 			}},
@@ -321,6 +348,15 @@ func TestView(t *testing.T) {
 
 			if err := os.Symlink(elsewhere, filepath.Join(view, "config")); err == nil {
 				t.Error("the symlink was made, so the host's next write to config/.env would land outside the project")
+			}
+		})
+
+		t.Run("refuses a FIFO at a missing directory above a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"readme": "public"})
+			view := mountView(t, project, "config/.env")
+
+			if err := unix.Mkfifo(filepath.Join(view, "config"), 0o600); err == nil {
+				t.Error("the FIFO was made, so the host could not make config/.env")
 			}
 		})
 

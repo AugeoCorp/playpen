@@ -124,7 +124,7 @@ async function loadConfig(sb: Sandbox): Promise<{
 	if (rejected.length > 0) {
 		throw new Error(
 			`cannot honour these \`masked\` entries, so the guest would read them: ${rejected.map((bad) => escapeUnshowable(JSON.stringify(bad))).join(", ")}\n` +
-				"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs, no leading or trailing spaces",
+				"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
 		);
 	}
 	for (const bad of rejectedMounts) {
@@ -306,9 +306,8 @@ async function giveCloneItsMounts(
  * stopped sandbox has it moved there, keeping its disk. In any other state,
  * Broken included, a guest may still be up on the share it booted with, so the
  * file is left alone until a restart, which `checkMasksInView` asks for.
- * A failed move onto the view refuses the start, so a masked sandbox never
- * boots sharing the project directly. A failed move off it only warns: the
- * view is still shared, and serves the project with nothing masked.
+ * A failed move refuses the start, so a masked sandbox never boots sharing
+ * the project directly.
  */
 async function moveProjectShare(
 	sb: Sandbox,
@@ -327,15 +326,6 @@ async function moveProjectShare(
 		);
 	} catch (err) {
 		const reason = err instanceof Error ? err.message : String(err);
-		if (!viewed) {
-			console.error(
-				`warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: ${reason}`,
-			);
-			console.error(
-				`  rebuild it to share the project directly: playpen remove --yes && playpen start`,
-			);
-			return;
-		}
 		throw new Error(
 			`could not share the project ${where}, so the sandbox was not started: ${reason}\n` +
 				`  rebuild it: playpen remove --yes && playpen start`,
@@ -560,11 +550,9 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
-	const viewed = await sharesView(sb);
-	if (viewed) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		viewed || template.masks.length > 0
+		(await sharesView(sb)) || template.masks.length > 0
 			? { project: sb.cwd, masked: template.masks }
 			: undefined,
 	);
@@ -625,14 +613,12 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
-	const found = await lima.get(sb.instance);
-	const template = found ? await renderTemplate(sb) : undefined;
-	// Read again: loading the config can wait on its trust prompt for as long as
-	// the person takes, and a VM that stopped meanwhile is checked as stopped.
-	const existing = found && (await lima.get(sb.instance));
+	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
-	if (existing && template) {
+	let template: Template | null = null;
+	if (existing) {
+		template = await renderTemplate(sb);
 		const reason =
 			(await changedTemplate(sb, template)) ??
 			(await changedMounts(sb, template)) ??
