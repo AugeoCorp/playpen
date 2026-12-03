@@ -91,7 +91,9 @@ export interface PlaypenConfig {
 	 * Hard links keep their names. Symlinked folders above an entry aren't
 	 * followed, so list the real path. Masking a symlink hides only the link.
 	 * A deleted file follows its last name, as /proc reports it, with
-	 * " (deleted)" on the end. Files moved out of the project lose access.
+	 * " (deleted)" on the end. A file the guest holds open can't be read or
+	 * written where it now lives after the host moves it onto a masked path or
+	 * out of the project; the guest's kernel may still serve its cached copy.
 	 *
 	 * Each placeholder, and the guest's copy over it, is a file if the host has
 	 * a file there when the VM starts and a directory otherwise, so create a
@@ -99,8 +101,8 @@ export interface PlaypenConfig {
 	 * at its next start.
 	 *
 	 * One concrete relative path per entry; a bind mount needs a single target,
-	 * so globs are unsupported. An entry that is absolute, leaves the project
-	 * or is a glob stops `start` rather than being skipped.
+	 * so globs are unsupported. An entry that is absolute, not in normal form,
+	 * leaves the project or is a glob stops `start` rather than being skipped.
 	 */
 	masked?: string[];
 
@@ -199,18 +201,16 @@ function lenientList<T>(entry: z.ZodType<T>) {
  * the project directory would let the config bind-mount over arbitrary guest
  * paths. Surrounding whitespace is refused, not trimmed: it is part of a file
  * name, so `"secret "` trimmed would mask `secret` and leave `secret ` readable.
+ * An entry not in normal form, such as `./.env` or `config/../.env`, is
+ * refused rather than cleaned, so each entry is the path it masks.
  */
 const maskEntry = z
 	.string()
 	.refine((entry) => entry === entry.trim())
 	.refine((entry) => !entry.startsWith("/"))
-	.transform((entry) => normalize(entry).replace(/^\/+|\/+$/g, ""))
+	.refine((entry) => entry === normalize(entry) && !entry.endsWith("/"))
 	.refine(
-		(clean) =>
-			clean !== "" &&
-			clean !== "." &&
-			!clean.startsWith("..") &&
-			!clean.includes("*"),
+		(entry) => entry !== "." && !entry.startsWith("..") && !entry.includes("*"),
 	);
 
 /**

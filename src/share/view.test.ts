@@ -3,12 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import {
-	namesViewMount,
-	readViewRequest,
-	viewPaths,
-	writeViewRequest,
-} from "./view.ts";
+import { readViewRequest, viewPaths, writeViewRequest } from "./view.ts";
 
 const SANDBOX = "project-0123abcd";
 
@@ -24,32 +19,6 @@ describe("view", () => {
 	afterEach(async () => {
 		process.env.XDG_DATA_HOME = saved;
 		await rm(root, { recursive: true, force: true });
-	});
-
-	describe("namesViewMount()", () => {
-		it("finds a share whose location is the view's mountpoint", () => {
-			const limaYaml = `{"mounts": ${JSON.stringify([
-				{ location: viewPaths(SANDBOX).mount, mountPoint: "/home/me/api" },
-			])}}`;
-			assert.equal(namesViewMount(limaYaml, SANDBOX), true);
-		});
-
-		it("finds a share in the spacing limactl edit re-emits, as after a memory change", () => {
-			const limaYaml = `{"memory": "16GiB", "mounts": [{"location": ${JSON.stringify(viewPaths(SANDBOX).mount)}, "mountPoint": "/home/me/api", "writable": true}]}`;
-			assert.equal(namesViewMount(limaYaml, SANDBOX), true);
-		});
-
-		it("finds none where a share's location only starts with the view's path", () => {
-			const limaYaml = `{"mounts": [{"location": ${JSON.stringify(`${viewPaths(SANDBOX).mount}-2`)}, "writable": true}]}`;
-			assert.equal(namesViewMount(limaYaml, SANDBOX), false);
-		});
-
-		it("finds none where the view's path is only a mountPoint", () => {
-			const limaYaml = `{"mounts": ${JSON.stringify([
-				{ location: "/home/me/api", mountPoint: viewPaths(SANDBOX).mount },
-			])}}`;
-			assert.equal(namesViewMount(limaYaml, SANDBOX), false);
-		});
 	});
 
 	describe("readViewRequest()", () => {

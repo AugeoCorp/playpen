@@ -111,7 +111,10 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   - Masking a symlink hides only the link: list the target too.
   - A deleted file follows its last name; if that was masked it stays
     unreadable.
-  - Files moved out of the project lose access.
+  - A file the guest holds open can't be read or written where it now lives
+    after the host moves it onto a masked path or out of the project. The
+    guest's own kernel may still serve its cached copy of the old contents, and
+    the guest's writes never reach the host.
 - Over each placeholder the guest binds its own writable copy, a file or a
   directory to match. It starts empty, lives on the VM's disk rather than the
   slow 9p share, and survives stop and start. Host and guest keep separate

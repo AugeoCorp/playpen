@@ -276,41 +276,17 @@ rather than being skipped or trimmed.
       Only a sandbox Lima reports as `Stopped` is edited; in any other state,
       Broken included, a guest may still be up on the old share, so it is not
       edited: a running one whose guest can read its masked paths is warned and
-      told to restart, and any other is refused. A failed move onto the view
-      refuses the start, so a masked sandbox never boots sharing the project
-      directly; a failed move off it warns and starts, still on the view, which
-      then masks nothing. Whether the view runs is read from `lima.yaml` after
-      the move.
+      told to restart, and any other is refused. A failed move refuses the
+      start, so a masked sandbox never boots sharing the project directly.
+      Whether the view runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
       and /proc, matching qemu's `-pidfile` to the instance, never from
       `limactl list`, which stats every mount's location, so a dead view reads
       there as stopped and a hung one blocks; the inside half reads the ssh port
       from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
-      pid recycled to another instance's qemu is not taken for this one. A force
-      stop through `lima.stop` SIGKILLs a qemu still running after it.
-- [x] Supervision: every few seconds while the VM is up, on its own timer from
-      the moment the view is mounted or adopted, the helper checks that
-      `fuseview` still runs and probes the mount with `stat --file-system` in a
-      child process, one at a time. A view that exited, whose probe has run 15
-      s, or whose probe found its connection gone (ENOTCONN or ECONNABORTED),
-      stops the VM: one still running has its FUSE connection aborted through
-      fusectl (the minor recorded from mountinfo when it mounted, and only while
-      its mount still holds it) and is killed first, since what blocks on it
-      cannot die until it goes. Its dead mount is then unmounted, since
-      `limactl stop -f` stats every mount's location and kills nothing when one
-      fails. The stop is a force stop through `lima.stop`, which SIGKILLs a qemu
-      still running after it. What throws is tried again on the next pass. The
-      reason goes in `<data>/share/<sandbox>/stopped` before any of that, said
-      when the session's shell returns (which then leaves the stop to the
-      helper) and by the next `start`, which clears it. A view that exits or
-      hangs while no helper runs is caught by the next `start`, `stop` or
-      `remove`, before it asks Lima anything: it is abandoned as the helper
-      would, and the VM force stopped, with its reason, if its qemu still runs.
-      Until then the guest waits on it, and nothing leaks. A `start` that finds
-      a running VM whose view is gone stops it and boots it fresh. `doctor`
-      warns when fusectl is not mounted. The helper's guest commands run from
-      `/`, so Lima's workdir lookup does not go through the view.
+      pid recycled to another instance's qemu is not taken for this one.
+- [x] Supervision: see `docs/NETWORK.md`.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 
@@ -321,7 +297,10 @@ What the rule means:
 - Symlinked folders above an entry aren't followed, so list the real path.
 - Masking a symlink hides only the link: list the target too.
 - A deleted file follows its last name; if that was masked it stays unreadable.
-- Files moved out of the project lose access.
+- A file the guest holds open can't be read or written where it now lives after
+  the host moves it onto a masked path or out of the project. The guest's own
+  kernel may still serve its cached copy of the old contents, and the guest's
+  writes never reach the host.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests

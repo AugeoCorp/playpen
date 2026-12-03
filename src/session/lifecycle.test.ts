@@ -40,8 +40,6 @@ let limaHome = "";
 let exists = false;
 /** What the fake reports for an instance that exists; a test stops it. */
 let status: "Running" | "Stopped" | "Broken" = "Running";
-/** Whether the VM stops once start has first read its status, as one shut down from inside would. */
-let stopsOnceRead = false;
 /** The policy the sandbox was brought up behind, as the fence was handed it. */
 let fencedWith: Policy | null = null;
 const GIB = 2 ** 30;
@@ -190,13 +188,10 @@ mock.module("../lima/client.ts", {
 		],
 		// The real one: it edits the file these tests read back.
 		rewriteConfig,
-		async get(name: string) {
+		get: async (name: string) => {
 			if (deadMount)
 				throw new Error("limactl list: transport endpoint is not connected");
-			if (!exists) return null;
-			const read = { name, status, memory: instanceMemory };
-			if (stopsOnceRead) status = "Stopped";
-			return read;
+			return exists ? { name, status, memory: instanceMemory } : null;
 		},
 		readConfig: async (name: string) =>
 			readFile(join(limaHome, name, "lima.yaml"), "utf8").catch(
@@ -292,7 +287,6 @@ async function sandboxFor(
 	helperUnbound = [];
 	fenced = false;
 	status = "Running";
-	stopsOnceRead = false;
 	asked.length = 0;
 	answer = false;
 	viewMasks = undefined;
@@ -612,37 +606,6 @@ test("a stopped sandbox whose share cannot be moved onto the masking view is not
 	assert.ok(!calls.includes("start behind the gatekeeper"), calls.join("\n"));
 });
 
-test("a stopped sandbox whose share cannot be moved back to the project still starts, sharing its masking view with nothing masked", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.ok(calls.includes("start behind the gatekeeper"), calls.join("\n"));
-	assert.deepEqual(await viewRequested(sb), { project: sb.cwd, masked: [] });
-});
-
-test("a stopped sandbox whose share cannot be moved back to the project warns that it still shares its masking view", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
-	assert.match(
-		lines,
-		/^warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: .* has 2 project share to move, expected 1\n {2}rebuild it to share the project directly: playpen remove --yes && playpen start$/m,
-	);
-});
-
 test("a stopped sandbox whose template changed in more than its share is offered a rebuild", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await stoppedSharing(sb, { location: sb.cwd });
@@ -677,7 +640,7 @@ test("a masked entry that cannot be honoured stops start, naming it and why, rat
 	await assert.rejects(run(), {
 		message:
 			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
-			"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs, no leading or trailing spaces",
+			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
 	});
 	assert.deepEqual(calls, [], "the sandbox was started");
 });
@@ -739,20 +702,6 @@ test("a running masked sandbox still sharing the project itself still names its 
 		project: sb.cwd,
 		masked: ["node_modules"],
 	});
-});
-
-test("a masked sandbox still sharing the project itself that stops while its config loads has its share moved onto the masking view before it boots", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await stoppedSharing(sb, { location: sb.cwd });
-	status = "Running";
-	stopsOnceRead = true;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(await limaProjectShare(sb), {
-		...viewShareOf(sb),
-		writable: true,
-	});
-	assert.ok(fenced, "the sandbox was not started");
 });
 
 test("a stopped masked sandbox whose only mount of the view's path is read-only is taken to share the project directly, and has its share moved", async (t) => {

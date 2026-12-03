@@ -160,9 +160,6 @@ async function checkMasking(): Promise<Check[]> {
 	];
 }
 
-/** The first Go that fetches the toolchain a `go.mod` names when its own is older. */
-const MIN_GO_MINOR = 21;
-
 const FOR_MASKED = "only a project with `masked` needs it";
 
 /**
@@ -171,28 +168,13 @@ const FOR_MASKED = "only a project with `masked` needs it";
  */
 async function checkGo(): Promise<Check> {
 	const path = await which("go");
-	if (!path) {
-		return {
-			status: "warn",
-			label: "go",
-			detail: `not on PATH; install Go 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
-		};
-	}
-	// The installed Go, not one that a go.mod in the current directory would
-	// switch to and download.
-	const { code, stdout } = await capture("go", ["env", "GOVERSION"], {
-		env: { ...process.env, GOTOOLCHAIN: "local" },
-	});
-	const version = stdout.trim();
-	const minor = /^go1\.(\d+)/.exec(version)?.[1];
-	if (code !== 0 || minor === undefined || Number(minor) < MIN_GO_MINOR) {
-		return {
-			status: "warn",
-			label: "go",
-			detail: `${version || "unknown version"} at ${path}; need 1.${MIN_GO_MINOR} or newer (${FOR_MASKED})`,
-		};
-	}
-	return { status: "ok", label: "go", detail: `${version} at ${path}` };
+	return path
+		? { status: "ok", label: "go", detail: `at ${path}` }
+		: {
+				status: "warn",
+				label: "go",
+				detail: `not on PATH; install Go (${FOR_MASKED})`,
+			};
 }
 
 async function checkDevFuse(): Promise<Check> {
