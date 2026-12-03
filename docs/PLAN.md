@@ -234,8 +234,11 @@ path included, is outside it. So is a VM that is already running when masks are
 added: they take effect at its next start, and `start` warns until then. A
 stopped sandbox whose clone still shares the project directly has its share
 moved onto the view first; one whose share was not moved is never booted with
-masks, and `start` refuses and says to rebuild it. A `masked` entry that cannot
-be honoured stops `start` too, rather than being skipped.
+masks, and `start` refuses and says to rebuild it. The network helper refuses
+again from the lima.yaml Lima boots, so a VM that stops after `start` looked is
+not booted that way either. A `masked` entry that cannot be honoured, one with
+leading or trailing whitespace included, stops `start` too, rather than being
+skipped or trimmed.
 
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder
@@ -257,11 +260,12 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
-      reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `start` builds
-      `fuseview` from `filter/` on first use, before it spawns the helper, with
-      the `go` on PATH, into `<data>/share/bin/fuseview-<source hash>`. A
-      project with no masks shares the project directly, as before.
+      reattach, and stops it once the VM is gone; `start` names the masks in
+      `share.json` whenever the project has any, as it asks for a policy in
+      `policy.json`. `start` builds `fuseview` from `filter/` on first use,
+      before it spawns the helper, with the `go` on PATH, into
+      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
+      the project directly, as before.
 - [x] Gaining the first mask or losing the last moves the project share in a
       stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
       of the template a mask changes. It is the same edit that fills in a

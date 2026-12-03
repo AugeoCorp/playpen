@@ -194,11 +194,12 @@ function lenientList<T>(entry: z.ZodType<T>) {
 /**
  * A mask becomes a mount target inside the project, so anything that escapes
  * the project directory would let the config bind-mount over arbitrary guest
- * paths.
+ * paths. Surrounding whitespace is refused, not trimmed: it is part of a file
+ * name, so `"secret "` trimmed would mask `secret` and leave `secret ` readable.
  */
 const maskEntry = z
 	.string()
-	.trim()
+	.refine((entry) => entry === entry.trim())
 	.refine((entry) => !entry.startsWith("/"))
 	.transform((entry) => normalize(entry).replace(/^\/+|\/+$/g, ""))
 	.refine(
