@@ -124,6 +124,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 - If the view exits or stops responding, playpen force-stops the VM, since the
   guest has no project without it, and says why when the session's shell returns
   and again at the next `start`.
+- A `masked` entry that cannot be honoured, such as an absolute path, one that
+  leaves the project, or a glob, stops `start` with the entry and the reason,
+  rather than being skipped and shared.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

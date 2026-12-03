@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import {
+	mkdir,
+	readdir,
+	readFile,
+	rename,
+	stat,
+	unlink,
+	utimes,
+} from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
 import { exists } from "../fs.ts";
@@ -19,6 +27,14 @@ const MODULE_ONLY = { GOWORK: "off", GOFLAGS: "-mod=readonly" };
 const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
 
 /**
+ * A build no start has used for this long goes when another is built. Not
+ * sooner: two checkouts of playpen with different `filter/` sources each keep
+ * their own, and one must not delete the other's between its start and its
+ * helper.
+ */
+const UNUSED_BUILD_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
  * Builds `fuseview` from this checkout's `filter/` on first use and again after
  * any change to the source, with the `go` on PATH: Go 1.21 and newer fetch the
  * toolchain `filter/go.mod` names when theirs is older. The build's own output
@@ -26,7 +42,12 @@ const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
  */
 export async function buildFuseview(): Promise<void> {
 	const binary = await binaryPath();
-	if (await exists(binary)) return;
+	if (await exists(binary)) {
+		// Marks it used, so a build for other source leaves it in place.
+		const now = new Date();
+		await utimes(binary, now, now);
+		return;
+	}
 
 	console.error(`building the masking view from ${FILTER_DIR}`);
 	const dir = dirname(binary);
@@ -51,7 +72,7 @@ export async function buildFuseview(): Promise<void> {
 		throw new Error(`cannot build the masking view: go build exited ${code}`);
 	}
 	await rename(temp, binary);
-	await removeOlderBuilds(dir, basename(binary));
+	await removeUnusedBuilds(dir);
 }
 
 /** The `fuseview` that `buildFuseview` built from this checkout's source. */
@@ -93,15 +114,24 @@ export async function sourceHash(dir: string): Promise<string> {
 }
 
 /**
- * A view still running from an older binary keeps running: unlinking a file
+ * A view still running from a removed binary keeps running: unlinking a file
  * does not touch a process that has it open. Temporary files are left alone,
  * since another start may be building into one.
  */
-async function removeOlderBuilds(dir: string, current: string): Promise<void> {
+async function removeUnusedBuilds(dir: string): Promise<void> {
 	const names = await readdir(dir);
+	const unusedSince = Date.now() - UNUSED_BUILD_MS;
 	await Promise.all(
 		names
-			.filter((name) => BUILT_BINARY.test(name) && name !== current)
-			.map((name) => unlink(join(dir, name)).catch(() => {})),
+			.filter((name) => BUILT_BINARY.test(name))
+			.map(async (name) => {
+				const path = join(dir, name);
+				// Gone already, or another start's to remove.
+				const unused = await stat(path).then(
+					({ mtimeMs }) => mtimeMs < unusedSince,
+					() => false,
+				);
+				if (unused) await unlink(path).catch(() => {});
+			}),
 	);
 }

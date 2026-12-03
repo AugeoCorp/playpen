@@ -27,6 +27,12 @@ const STOP_WINDOW_MS = 10_000;
 export const FUSE_CONNECTIONS = "/sys/fs/fuse/connections";
 
 /**
+ * How long a view gets to say it is mounted. One that has not is killed, so
+ * the helper fails rather than wait on it with nothing recorded.
+ */
+const MOUNT_WINDOW_MS = 30_000;
+
+/**
  * The first build can take minutes. Done by `playpen start` rather than the
  * helper, which is detached and records itself only once its view serves: a
  * start interrupted mid-build would leave a helper no later start could see,
@@ -79,18 +85,31 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
  */
 function mounted(child: ChildProcess): Promise<void> {
 	return new Promise((resolve, reject) => {
-		child.on("error", reject);
-		child.on("exit", (code, signal) =>
+		const timer = setTimeout(() => {
+			reject(
+				new Error(
+					`fuseview did not mount the view within ${MOUNT_WINDOW_MS / 1000}s`,
+				),
+			);
+			child.kill("SIGKILL");
+		}, MOUNT_WINDOW_MS);
+		child.on("error", (err) => {
+			clearTimeout(timer);
+			reject(err);
+		});
+		child.on("exit", (code, signal) => {
+			clearTimeout(timer);
 			reject(
 				new Error(
 					`fuseview exited ${code ?? signal} before the view was mounted`,
 				),
-			),
-		);
+			);
+		});
 		if (child.stdout === null) return;
 		const lines = createInterface({ input: child.stdout });
 		lines.on("line", (line) => {
 			if (line !== "ready") return;
+			clearTimeout(timer);
 			lines.close();
 			child.stdout?.destroy();
 			child.unref();
