@@ -133,7 +133,9 @@ export type ViewRequest = z.infer<typeof viewRequest>;
 /**
  * The project's masks, asked for whenever it has any, whatever the clone
  * shares: the helper reads lima.yaml as Lima boots it and either mounts a view
- * of them or refuses the boot. No request means a project with no masks.
+ * of them or refuses the boot. Asked for with none when the clone still shares
+ * the view, so it boots on one that masks nothing. No request means a project
+ * with no masks whose clone shares the project itself.
  */
 export async function writeViewRequest(
 	sandbox: string,
