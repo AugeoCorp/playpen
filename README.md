@@ -102,38 +102,31 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   running says so and waits for `playpen stop && playpen start`. Taking the key
   out leaves the memory where it was. A value that is not a whole number above
   zero stops the config loading rather than being skipped.
-- `masked` paths are guarded by their current path: the guest never reads what
-  stands at a masked path, whatever the host does at it. The project reaches the
-  guest through a view, run on the host, in which each masked path is an empty,
-  read-only placeholder that guest root cannot see past: a file if the host has
-  a file there when the VM starts, a directory otherwise. Create a masked file
-  on the host before starting.
+- `masked` paths are simply not in the mount. The rule: the guest can only read
+  or write a file whose current path is inside the project and not masked. The
+  project reaches the guest through a view, run on the host, in which each
+  masked path is an empty, read-only placeholder: a file if the host has a file
+  there when the VM starts, a directory otherwise. Create a masked file on the
+  host before starting. What the rule means:
+  - Hard links keep their names: after `ln .env x` on the host the guest reads
+    and writes `x`.
+  - Symlinked folders above an entry aren't followed, so list the real path.
+  - Masking a symlink hides only the link: list the target too.
+  - A deleted file follows its last name, as `/proc` reports it: with
+    ` (deleted)` on the end.
+  - Files moved out of the project lose access.
 - Over each placeholder the guest binds its own writable copy, a file or a
   directory to match. It starts empty, lives on the VM's disk rather than the
   slow 9p share, and survives stop and start. Host and guest keep separate
   contents there: a `node_modules` built for each platform, or the guest's own
   `.env`.
-- A file the host moves or links into a masked path is gone from the guest at
-  once, even one the guest already has open, and so is a file the host moves out
-  of the project.
-- The guard is on the path, not the content. Whatever the host copies, renames,
-  moves or hard-links out of a masked path is an ordinary file at its new name,
-  and so is everything under a masked directory the host moves away: after
-  `ln .env x` on the host the guest reads `x`, and writing `x` writes the host's
-  `.env`. A secret the host writes under any other name is shared like the rest
-  of the project.
-- Masking a symlink hides the link only, not what it points to: list the target
-  in `masked` too.
-- `docs/PLAN.md` (section 7) lists the other known limits, such as the temporary
-  file `sed -i` writes under another name while it edits a masked file.
 - A sandbox's project share moves onto the view when its project gains its first
   mask, and off it when it loses its last, at the VM's next boot and with no
   rebuild. A stopped sandbox whose share cannot be moved onto the view does not
   start, since the guest would read its masked paths; `start` says to rebuild
   it.
-- The one exception to the guard: masks added or changed while the VM runs take
-  effect at its next start, `playpen stop && playpen start`, and `start` warns
-  until then.
+- Masks added or changed while the VM runs take effect at its next start,
+  `playpen stop && playpen start`, and `start` warns until then.
 - If the view exits or stops responding, playpen force-stops the VM, since the
   guest has no project without it, and says why when the session's shell returns
   and again at the next `start`.

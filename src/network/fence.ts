@@ -96,8 +96,7 @@ const portForward = z.object(
 );
 
 const helperRecord = ownerSchema.extend({
-	/** Absent until the gatekeeper listens. */
-	gatekeeperPort: z.number().optional(),
+	gatekeeperPort: z.number(),
 	/** False between the helper starting and the guest first answering. */
 	ready: z.boolean(),
 	/**
@@ -377,9 +376,6 @@ export interface BringUpOptions {
  */
 const APPLY_WINDOW_MS = 15_000;
 
-/** How long `bringUp` waits for the guest to answer, a first boot included. */
-const BRING_UP_TIMEOUT_MS = 10 * 60_000;
-
 /**
  * Start the sandbox VM inside its fence and return once the guest answers.
  *
@@ -397,8 +393,10 @@ export async function bringUp(opts: BringUpOptions): Promise<void> {
 	const changed = await writePolicy(sandbox, opts.policy);
 	const stamp = await policyStamp(sandbox);
 
-	const deadline = Date.now() + (opts.timeoutMs ?? BRING_UP_TIMEOUT_MS);
-	const state = await settledFenceStatus(sandbox, instance, deadline);
+	const deadline = Date.now() + (opts.timeoutMs ?? 10 * 60_000);
+	let state = await fenceStatus(sandbox, instance);
+	if (state === "stopped")
+		state = await afterEarlierHelper(sandbox, instance, deadline);
 	if (state === "sealed" || state === "sealed-no-egress") {
 		if (changed) {
 			await applied(sandbox, stamp);
@@ -431,22 +429,6 @@ export async function bringUp(opts: BringUpOptions): Promise<void> {
 		}
 		await sleep(250);
 	}
-}
-
-/**
- * The fence's state once any earlier helper has settled. A VM that reads
- * stopped may still be booting for a `playpen start` that was interrupted,
- * from a lima.yaml Lima has already read, so `start` waits on this before it
- * edits that file, as `bringUp` does before it spawns a helper.
- */
-export async function settledFenceStatus(
-	sandbox: string,
-	instance: string,
-	deadline = Date.now() + BRING_UP_TIMEOUT_MS,
-): Promise<FenceState> {
-	const state = await fenceStatus(sandbox, instance);
-	if (state !== "stopped") return state;
-	return afterEarlierHelper(sandbox, instance, deadline);
 }
 
 /**

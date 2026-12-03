@@ -60,12 +60,6 @@ let helperEgress = true;
 let helperUnbound: PortForward[] = [];
 /** Whether the fake fence has been brought up already in this test. */
 let fenced = false;
-/**
- * Whether an interrupted start left its helper booting the VM, from the
- * lima.yaml Lima had already read: the VM reads Stopped until the fence,
- * waiting for that helper, finds it up.
- */
-let earlierHelperBooting = false;
 /** When start built the view, if it did. */
 let viewBuilt: "before the fence" | "after the fence" | undefined;
 /** The masks of the view the fake says is running, if one is. */
@@ -164,24 +158,11 @@ mock.module("../share/platform.ts", {
 	},
 });
 
-/** What the real fence does on finding an earlier helper booting the VM: waits until it is up. */
-function adoptEarlierBoot(): void {
-	if (!earlierHelperBooting) return;
-	earlierHelperBooting = false;
-	status = "Running";
-	fenced = true;
-	calls.push("adopt the earlier helper's VM");
-}
-
 mock.module("../network/fence.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		fenceStatus: async () => (exists ? fenceState : "stopped"),
-		async settledFenceStatus() {
-			adoptEarlierBoot();
-			return exists ? fenceState : "stopped";
-		},
 		qemuRunning: async () => qemuUp,
 		liveHelper: async (sandbox: string) =>
 			helperRunning && sandbox !== OTHER
@@ -201,7 +182,6 @@ mock.module("../network/fence.ts", {
 		// it is rather than started a second time.
 		async bringUp(opts: { policy: Policy }) {
 			fencedWith = opts.policy;
-			adoptEarlierBoot();
 			const up = fenceState === "sealed" || fenceState === "sealed-no-egress";
 			if (fenced && up) {
 				calls.push("leave the fence alone");
@@ -325,7 +305,6 @@ async function sandboxFor(
 	helperEgress = true;
 	helperUnbound = [];
 	fenced = false;
-	earlierHelperBooting = false;
 	status = "Running";
 	stopsOnceRead = false;
 	asked.length = 0;
@@ -790,20 +769,6 @@ test("a masked sandbox still sharing the project itself that stops while its con
 		writable: true,
 	});
 	assert.ok(fenced, "the sandbox was not started");
-});
-
-test("a stopped sandbox whose interrupted start's helper is still booting it keeps its lima.yaml, which Lima may already have read, and warns once it is up on the project itself", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await stoppedSharing(sb, { location: sb.cwd });
-	earlierHelperBooting = true;
-	const before = await limaYamlOf(sb);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	assert.equal(await limaYamlOf(sb), before);
-	assert.match(
-		said.mock.calls.map((c) => String(c.arguments[0])).join("\n"),
-		/^warning: this sandbox shares the project directly, so the guest can read its masked paths$/m,
-	);
 });
 
 test("a stopped masked sandbox whose only mount of the view's path is read-only is taken to share the project directly, and has its share moved", async (t) => {

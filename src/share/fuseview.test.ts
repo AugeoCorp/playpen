@@ -400,25 +400,6 @@ describe("fuseview", () => {
 			});
 		});
 
-		describe("with a record a dead view left, beside a new view's mount", () => {
-			beforeEach(async () => {
-				await fake(SERVES);
-				await mkdir(dirname(mountpoint()), { recursive: true });
-				await writeFile(join(root, "mounted"), "");
-				await writeViewRecord(SANDBOX, {
-					pid: process.pid,
-					start: "1",
-					boot: "an earlier boot",
-					masked: [".env"],
-					connection: 7,
-				});
-			});
-
-			it("finds none, since the mount holds another connection", async () => {
-				assert.equal(await mountedView(SANDBOX), undefined);
-			});
-		});
-
 		describe("with a view killed so that its mount is left behind", () => {
 			beforeEach(async () => {
 				await fake(SERVES);

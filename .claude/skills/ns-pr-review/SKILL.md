@@ -17,14 +17,18 @@ description's shape, the order to check the rules in, and the comment rubric.
 
 Write it before the code; it's the plan. A map, kept short.
 
-- **First line:** what it does and why, in one sentence.
-- **Where to look:** the one or two judgement calls.
-- **Checked:** what you verified and how, and what you didn't.
-- **Not in this PR:** what you noticed and left, and the stack position if
-  stacked.
+- **First line:** what it changes and why, in one or two sentences.
+- **Where to look:** the one or two judgement calls a reviewer should examine,
+  one line each, naming the file or function.
+- **Checked:** the facts of what you tested and how, and what you didn't. No
+  per-mutation lists or raw run logs.
+- **Not in this PR:** one line each for what you noticed and left, and the
+  stack position if stacked.
 
-No file-by-file restatement, no story of how you got there, no empty headers.
-Explain a specific line with a comment on that line of the pull request.
+Keep every behaviour change, known gap and required setting. Cut the rest: no
+file-by-file restatement, no story of how you got there, no narration, no
+restated context, nothing the diff already shows, no empty headers. Explain a
+specific line with a comment on that line of the pull request.
 
 ## The Review
 
