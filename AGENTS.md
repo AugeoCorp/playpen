@@ -147,11 +147,22 @@ Anything touching a real VM is verified by hand with `playpen start`. In a
 Claude Code cloud container, the `cloud-vm-test` skill
 (`.claude/skills/cloud-vm-test/`) sets that up.
 
+## Review Findings
+
+A finding from a person, Copilot or an agent becomes work only when it shows
+normal use breaking or a break of the masking contract below. Check it against
+the code first. Everything else is answered once on its thread and resolved, or
+asked of The Operator; races that need precise timing, double failures and
+guesses about future changes are not work on their own.
+
+## Masking
+
+Masked paths are not in the mount: the guest can only read or write a file whose
+current path is inside the project and not masked. Nothing past that rule gets
+guarded.
+
 ## Do Not Relitigate
 
-- Masked paths are not in the mount: the guest can only read or write a file
-  whose current path is inside the project and not masked. A mask is not a
-  privacy control; never call masked entries hidden.
 - Project config runs on the host only via `loadTrustedConfig` in
   `src/session/trust.ts`. It executes a snapshot of the approved import graph,
   never the project file. Approvals live outside the mount.

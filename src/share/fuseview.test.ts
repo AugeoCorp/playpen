@@ -1,16 +1,9 @@
 import assert from "node:assert/strict";
-import {
-	chmod,
-	mkdir,
-	mkdtemp,
-	readFile,
-	rm,
-	writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { isLive } from "../session/proc.ts";
+import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
 import type { View, ViewRecord } from "./view.ts";
 
 /** The fake `fuseview` the module under test is handed in place of a build. */
@@ -68,24 +61,30 @@ exit 1
 const SANDBOX = "project-0123abcd";
 
 describe("fuseview", () => {
+	let home: TempDataHome;
 	let root: string;
-	const saved = { xdg: process.env.XDG_DATA_HOME, path: process.env.PATH };
+	const savedPath = process.env.PATH;
 
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "playpen-fuseview-"));
-		process.env.XDG_DATA_HOME = join(root, "data");
+		home = await tempDataHome();
+		root = home.root;
+	});
+
+	beforeEach(async () => {
 		await mkdir(join(root, "bin"));
 		await writeFile(join(root, "bin", "fusermount3"), FUSERMOUNT);
 		await chmod(join(root, "bin", "fusermount3"), 0o755);
-		process.env.PATH = `${join(root, "bin")}:${saved.path}`;
+		process.env.PATH = `${join(root, "bin")}:${savedPath}`;
+	});
+
+	beforeEach(() => {
 		mock.method(console, "error", () => {});
 	});
 
 	afterEach(async () => {
-		process.env.XDG_DATA_HOME = saved.xdg;
-		process.env.PATH = saved.path;
+		process.env.PATH = savedPath;
 		mock.restoreAll();
-		await rm(root, { recursive: true, force: true });
+		await home.remove();
 	});
 
 	async function events(): Promise<string[]> {
@@ -168,7 +167,6 @@ describe("fuseview", () => {
 					(await readFile(join(root, "pid"), "utf8").catch(() => "")) === ""
 				)
 					await new Promise((resolve) => setImmediate(resolve));
-				mock.timers.runAll();
 			});
 
 			// So a start that leaves it running fails the test rather than
@@ -179,22 +177,43 @@ describe("fuseview", () => {
 				if (running(pid)) process.kill(pid, "SIGKILL");
 			});
 
-			it("rejects once its window is up", { timeout: 5_000 }, async () => {
+			it("waits out its 30s window, then rejects", {
+				timeout: 5_000,
+			}, async () => {
+				let settled = false;
+				started.then(
+					() => (settled = true),
+					() => (settled = true),
+				);
+				mock.timers.tick(29_999);
+				await new Promise((resolve) => setImmediate(resolve));
+				assert.equal(settled, false, "settled before its window was up");
+				mock.timers.tick(1);
 				await assert.rejects(started, {
 					message: "fuseview did not mount the view within 30s",
 				});
 			});
 
-			it("kills it", { timeout: 5_000 }, async () => {
-				await started.catch(() => {});
-				const pid = Number(await readFile(join(root, "pid"), "utf8"));
-				while (running(pid))
-					await new Promise((resolve) => setImmediate(resolve));
-			});
+			describe("once its window is up", () => {
+				beforeEach(
+					async () => {
+						mock.timers.tick(30_000);
+						await started.catch(() => {});
+					},
+					{ timeout: 5_000 },
+				);
 
-			it("records no view", { timeout: 5_000 }, async () => {
-				await started.catch(() => {});
-				assert.equal(await liveView(SANDBOX), undefined);
+				it("kills it", async () => {
+					const pid = Number(await readFile(join(root, "pid"), "utf8"));
+					const deadline = Date.now() + 2_000;
+					while (running(pid) && Date.now() < deadline)
+						await new Promise((resolve) => setImmediate(resolve));
+					assert.equal(running(pid), false, `fuseview ${pid} still runs`);
+				});
+
+				it("records no view", async () => {
+					assert.equal(await liveView(SANDBOX), undefined);
+				});
 			});
 		});
 	});
