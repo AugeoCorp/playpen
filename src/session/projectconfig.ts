@@ -80,15 +80,20 @@ export interface PlaypenConfig {
 	memory?: number;
 
 	/**
-	 * Project-relative paths the guest never reads, whatever the host does at
-	 * them: the project reaches the guest through a view in which each one is
-	 * an empty, read-only placeholder, which guest root cannot see past. Over
-	 * the placeholder the guest gets its own storage, so host and guest keep
-	 * separate copies there, as they must for native modules and toolchain
-	 * builds.
+	 * Project-relative paths, directories or files, the guest never reads,
+	 * whatever the host does at them: the project reaches the guest through a
+	 * view in which each one is an empty, read-only placeholder, which guest
+	 * root cannot see past. Over the placeholder the guest binds its own
+	 * writable copy on the VM disk, so host and guest keep separate contents
+	 * there, as they must for native modules and toolchain builds.
 	 *
 	 * The guard is on the path, not the content: what the host puts under any
 	 * unmasked name, or moves out of a masked path, the guest can read.
+	 *
+	 * Each placeholder, and the guest's copy over it, is a file if the host has
+	 * a file there when the VM starts and a directory otherwise, so create a
+	 * masked file on the host first. Masks added while the VM runs take effect
+	 * at its next start.
 	 *
 	 * One concrete relative path per entry; a bind mount needs a single target,
 	 * so globs are unsupported.
