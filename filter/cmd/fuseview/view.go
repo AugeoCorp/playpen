@@ -105,41 +105,16 @@ func (v *view) statfs(out *fuse.StatfsOut) syscall.Errno {
 
 // guard refuses a file that now stands at a masked path or outside the
 // project. The kernel keeps a descriptor's /proc path in step with renames,
-// of the file and of the project alike, so it names where both are now; but
-// not with links: after the host links the file at a masked path and unlinks
-// the name the guest reached it by, /proc still gives that name, so the
-// name must still hold the file.
+// of the file and of the project alike, so it names where both are now.
 func (v *view) guard(fd int) syscall.Errno {
 	relative, inside, err := v.relative(fd)
 	if err != nil {
 		return fs.ToErrno(err)
 	}
-	if !inside || v.rules.Masked(relative) || !v.named(fd, relative) {
+	if !inside || v.rules.Masked(relative) {
 		return syscall.EACCES
 	}
 	return 0
-}
-
-// named is true when a project path holds an open file, or the host has
-// removed the file from every name.
-func (v *view) named(fd int, relative string) bool {
-	var host unix.Stat_t
-	if unix.Fstat(fd, &host) != nil {
-		return false
-	}
-	if host.Nlink == 0 {
-		return true
-	}
-	walked, err := v.open(relative, unix.O_PATH|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return false
-	}
-	defer unix.Close(walked)
-	var named unix.Stat_t
-	if unix.Fstat(walked, &named) != nil {
-		return false
-	}
-	return named.Dev == host.Dev && named.Ino == host.Ino
 }
 
 // openDirectory opens a project directory to make, remove or rename an entry
@@ -167,7 +142,6 @@ func (v *view) relative(fd int) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	hostPath = strings.TrimSuffix(hostPath, " (deleted)")
 	if hostPath == rootPath {
 		return ".", true, nil
 	}

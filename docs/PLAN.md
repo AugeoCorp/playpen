@@ -232,31 +232,32 @@ mounted on the host as the user, in which every masked path is an empty,
 read-only placeholder whatever the host does to the file behind it. The view
 stays live and read-write, and `.env` stays a normal file on the host.
 
+The rule: **the guest can only read or write a file whose current path is inside
+the project and not masked.**
+
 - [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
-      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It guards
-      exactly the paths listed in `masked`, by their current path. It resolves
-      every host path with `openat2` beneath the project and through no symlink,
-      and keys nodes by the path the guest walked. On every lookup, listing,
-      link read, attribute read or change, read and write it refuses a file that
-      now stands at or under a masked path, has left the project, or is no
-      longer at the name the guest reached it by, so the guest loses a file the
-      host moves or links into a masked path at once, even through a handle it
-      already holds. Reads, writes and attribute changes check before and after.
-      It answers statfs for placeholders (zeros crash qemu's 9p server).
-      Host-side `go test` mounts it; nothing VM-side yet.
+      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It checks
+      the rule on every lookup, listing, link read and attribute read or change,
+      and before and after every read and write, even through a handle the guest
+      already holds. It resolves every host path with `openat2` beneath the
+      project and through no symlink, keys nodes by the path the guest walked,
+      refuses the guest creating at a masked path, and refuses renaming,
+      linking, symlinking or removing at, under or above one. It answers statfs
+      for placeholders (zeros crash qemu's 9p server). Host-side `go test`
+      mounts it; nothing VM-side yet.
 - [ ] `start` mounts the view and shares it instead of the project, and stops it
       with the VM. The interface is in `filter/cmd/fuseview/main.go`.
 - [ ] README: Requirements gains fuse3, and `masked` describes the view.
 
-Outside the contract, known limits:
+What the rule means:
 
-- Anything the host copies, renames, moves or hard-links out of a masked path is
-  an ordinary file at its new name, files under a masked directory the host
-  moves away included. After `ln .env x` on the host the guest reads `x`, and
-  writing `x` writes the host's `.env`.
-- Masking a symlink hides the link only, not its target: list the target too.
-- Temporary files the host writes under other names, such as `sed -i`'s, are
-  readable while they exist.
+- Hard links keep their names: after `ln .env x` on the host the guest reads and
+  writes `x`.
+- Symlinked folders above an entry aren't followed, so list the real path.
+- Masking a symlink hides only the link: list the target too.
+- A deleted file follows its last name, as `/proc` reports it: with ` (deleted)`
+  on the end.
+- Files moved out of the project lose access.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests
