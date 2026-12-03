@@ -56,7 +56,7 @@ import {
  */
 
 /** Cheap: a `limactl list` is a status file read, not a call into the guest. */
-const POLL_MS = 3_000;
+export const POLL_MS = 3_000;
 
 const GUEST_PROXY_PORT = 1080;
 
@@ -72,9 +72,10 @@ export const VIEW_PROBE_TIMEOUT_MS = 15_000;
 
 type ViewFailure = "exited" | "hung";
 
+/** Written before the stop, which can fail, so they say it was begun. */
 const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
-	exited: "playpen stopped the VM: the masking view exited",
-	hung: "playpen stopped the VM: the masking view stopped responding",
+	exited: "playpen is stopping the VM: the masking view exited",
+	hung: "playpen is stopping the VM: the masking view stopped responding",
 };
 
 function say(text: string): void {
@@ -121,23 +122,19 @@ async function reloadPolicy(sandbox: string): Promise<Policy> {
 /**
  * Waits for the VM to go away, keeping the gatekeeper's policy in step with
  * the file `playpen start` writes -- which is how a sandbox that is already up
- * picks up a tightened allow list -- and checking on the masking view, if the
- * sandbox has one. `stamp` is the file the current policy came from; `swap`
- * is told the new stamp with the policy so it can report what is now applied.
+ * picks up a tightened allow list. `stamp` is the file the current policy came
+ * from; `swap` is told the new stamp with the policy so it can report what is
+ * now applied.
  */
 async function serveWhileRunning(
 	sandbox: string,
 	instance: string,
 	stamp: string,
 	swap: (policy: Policy, stamp: string) => Promise<void>,
-	checkView: (() => Promise<void>) | undefined,
 ): Promise<void> {
 	for (;;) {
 		await sleep(POLL_MS);
-		// Checked just before the view: a view that goes because the VM was
-		// stopped is not a failure to report.
 		if (!(await vmRunning(instance))) return;
-		await checkView?.();
 		const now = await policyStamp(sandbox);
 		if (now === stamp) continue;
 		stamp = now;
@@ -211,6 +208,13 @@ export async function runHelper(
 		say(err instanceof Error ? err.message : String(err));
 		return 1;
 	}
+	const unsupervise =
+		view === undefined
+			? undefined
+			: superviseView(sandbox, view, {
+					running: () => vmRunning(instance),
+					stop: () => lima.stop(instance, true),
+				});
 
 	const logFrom = await sizeOrZero(paths.gatekeeperLog);
 	const gatekeeper = await startGatekeeper({
@@ -262,6 +266,7 @@ export async function runHelper(
 	const teardown = async (vmGone: boolean): Promise<void> => {
 		if (stopping) return;
 		stopping = true;
+		unsupervise?.();
 		await gatekeeper.close().catch(() => {});
 		relay.kill("SIGKILL");
 		await removeSocket(paths.egress);
@@ -310,23 +315,15 @@ export async function runHelper(
 		for (const line of NO_EGRESS_ADVICE) say(`  ${line}`);
 	}
 
-	await serveWhileRunning(
-		sandbox,
-		instance,
-		stamp,
-		async (next, applied) => {
-			policy = next;
-			// After the swap, so a new listener's first connection already finds
-			// its `localhost:<host>` entry; and before the stamp is reported, so
-			// `bringUp` returns with the listeners in place.
-			const unboundPorts = await forwardPorts(instance, forwarded, next.ports);
-			forwarded = next.ports;
-			await report({ policy: applied, unboundPorts });
-		},
-		view === undefined
-			? undefined
-			: superviseView(sandbox, view, () => lima.stop(instance, true)),
-	);
+	await serveWhileRunning(sandbox, instance, stamp, async (next, applied) => {
+		policy = next;
+		// After the swap, so a new listener's first connection already finds
+		// its `localhost:<host>` entry; and before the stamp is reported, so
+		// `bringUp` returns with the listeners in place.
+		const unboundPorts = await forwardPorts(instance, forwarded, next.ports);
+		forwarded = next.ports;
+		await report({ policy: applied, unboundPorts });
+	});
 	say(`${instance} is no longer running; shutting the fence down`);
 	await teardown(true);
 	return 0;
@@ -373,17 +370,55 @@ export async function viewForBoot(
 	return view;
 }
 
+/** What the view's supervisor needs of the VM it serves. */
+export interface SupervisedVm {
+	running(): Promise<boolean>;
+	stop(): Promise<void>;
+}
+
 /**
- * The check the helper runs on each pass while the VM is up. A view that has
- * exited or hung leaves the guest without its project, so the VM is stopped
- * and the reason left for the next session to say.
+ * Checks on the view every poll while the VM is up, on a timer of its own from
+ * the moment the view is mounted or adopted, so no guest command the helper
+ * is waiting on can hold it back. Returns the function that ends it, which
+ * comes before the view is stopped on purpose.
+ */
+export function superviseView(
+	sandbox: string,
+	view: View,
+	vm: SupervisedVm,
+): () => void {
+	const check = viewCheck(sandbox, view, vm.stop);
+	let ended = false;
+	let timer: NodeJS.Timeout | undefined;
+	async function pass(): Promise<void> {
+		try {
+			// Checked just before the view: a view that goes because the VM was
+			// stopped is not a failure to report.
+			if (await vm.running()) await check();
+		} catch (err) {
+			say(`warning: could not check on the masking view: ${err}`);
+		}
+		if (!ended) timer = setTimeout(() => void pass(), POLL_MS);
+	}
+	timer = setTimeout(() => void pass(), POLL_MS);
+	return () => {
+		ended = true;
+		clearTimeout(timer);
+	};
+}
+
+/**
+ * One pass of the supervisor. A view that has exited or hung leaves the guest
+ * without its project, so the VM is stopped and the reason left for the next
+ * session to say. A stop that fails is tried again on the next pass.
  *
  * The probe is a child process, since a stat from here would hold one of
  * Node's few threadpool threads for as long as the view hangs. One runs at a
  * time: a hung one never returns, and the view counts as hung once it has run
- * for `VIEW_PROBE_TIMEOUT_MS`.
+ * for `VIEW_PROBE_TIMEOUT_MS` by the monotonic clock, which a step in the
+ * host's time does not move.
  */
-export function superviseView(
+export function viewCheck(
 	sandbox: string,
 	view: View,
 	stopVm: () => Promise<void>,
@@ -394,10 +429,10 @@ export function superviseView(
 	async function failed(): Promise<ViewFailure | undefined> {
 		if (!(await view.alive())) return "exited";
 		if (probingSince !== undefined)
-			return Date.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
+			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
 				? "hung"
 				: undefined;
-		probingSince = Date.now();
+		probingSince = performance.now();
 		void view
 			.probe()
 			.catch((err: unknown) =>
@@ -410,30 +445,33 @@ export function superviseView(
 	}
 
 	return async () => {
-		failure ??= await failed();
-		if (failure === undefined) return;
-		await stopView(sandbox, view, failure, stopVm).catch((err: unknown) =>
+		if (failure === undefined) {
+			failure = await failed();
+			if (failure === undefined) return;
+			await abandonView(sandbox, view, failure);
+		}
+		await stopVm().catch((err: unknown) =>
 			say(`warning: could not stop the VM: ${err}`),
 		);
 	};
 }
 
 /**
- * The view goes first: a thread blocked on a hung view, qemu's included, stays
- * unkillable until the view is gone. The reason is written before the VM
- * stops, so the session whose shell the stop ends finds it.
+ * Done once: a dead view's FUSE connection number goes to the next mount, so
+ * aborting it again could cut off someone else's. The view goes before the VM,
+ * since a thread blocked on a hung view, qemu's included, stays unkillable
+ * until the view is gone; and the reason is written before the stop, so the
+ * session whose shell the stop ends finds it.
  */
-async function stopView(
+async function abandonView(
 	sandbox: string,
 	view: View,
 	failure: ViewFailure,
-	stopVm: () => Promise<void>,
 ): Promise<void> {
 	const reason = VIEW_STOP_REASONS[failure];
 	say(reason);
 	if (failure === "hung") await view.kill();
 	await writeStopReason(sandbox, reason);
-	await stopVm();
 }
 
 /**

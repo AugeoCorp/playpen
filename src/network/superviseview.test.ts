@@ -4,80 +4,91 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { viewPaths } from "../share/view.ts";
-import { superviseView, VIEW_PROBE_TIMEOUT_MS } from "./helper.ts";
+import { type View, viewPaths } from "../share/view.ts";
+import {
+	POLL_MS,
+	superviseView,
+	VIEW_PROBE_TIMEOUT_MS,
+	viewCheck,
+} from "./helper.ts";
 
 const SANDBOX = "project-0123abcd";
+const HOUR_MS = 3_600_000;
 
-describe("superviseView()", () => {
-	let root: string;
-	const saved = process.env.XDG_DATA_HOME;
-	/** What the helper did to the view and the VM, in order. */
-	let calls: string[];
-	let probes: number;
-	let alive: boolean;
-	/** Answers the probe in flight; until then it hangs. */
-	let answer: () => void;
+/** What the helper did to the view and the VM, in order. */
+let calls: string[];
+let probes: number;
+let alive: boolean;
+/** Answers the probe in flight; until then it hangs. */
+let answer: () => void;
+/** Milliseconds on the monotonic clock. */
+let monotonic: number;
+
+function fakeView(): View {
+	return {
+		path: viewPaths(SANDBOX).mount,
+		masked: [".env"],
+		alive: async () => alive,
+		probe: () => {
+			probes += 1;
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
+		},
+		kill: async () => {
+			calls.push("kill the view");
+		},
+		stop: async () => {
+			calls.push("stop the view");
+		},
+	};
+}
+
+let root: string;
+const saved = process.env.XDG_DATA_HOME;
+
+beforeEach(async () => {
+	root = await mkdtemp(join(tmpdir(), "playpen-supervise-"));
+	process.env.XDG_DATA_HOME = root;
+	await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
+	calls = [];
+	probes = 0;
+	alive = true;
+	answer = () => {};
+	monotonic = 0;
+	mock.method(performance, "now", () => monotonic);
+	mock.method(console, "error", () => {});
+});
+
+afterEach(async () => {
+	mock.timers.reset();
+	mock.restoreAll();
+	process.env.XDG_DATA_HOME = saved;
+	await rm(root, { recursive: true, force: true });
+});
+
+async function stopReason(): Promise<string> {
+	return readFile(viewPaths(SANDBOX).stopped, "utf8");
+}
+
+describe("viewCheck()", () => {
 	let checkView: () => Promise<void>;
-
-	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "playpen-supervise-"));
-		process.env.XDG_DATA_HOME = root;
-		await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
-	});
+	let stopFails: boolean;
 
 	beforeEach(() => {
-		calls = [];
-		probes = 0;
-		alive = true;
-		answer = () => {};
-		checkView = superviseView(
-			SANDBOX,
-			{
-				path: viewPaths(SANDBOX).mount,
-				masked: [".env"],
-				alive: async () => alive,
-				probe: () => {
-					probes += 1;
-					return new Promise((resolve) => {
-						answer = resolve;
-					});
-				},
-				kill: async () => {
-					calls.push("kill the view");
-				},
-				stop: async () => {
-					calls.push("stop the view");
-				},
-			},
-			async () => {
-				calls.push("stop the VM");
-			},
-		);
+		stopFails = false;
+		checkView = viewCheck(SANDBOX, fakeView(), async () => {
+			calls.push("stop the VM");
+			if (stopFails) throw new Error("limactl stop failed");
+		});
 	});
-
-	beforeEach(() => {
-		mock.timers.enable({ apis: ["Date"], now: 0 });
-		mock.method(console, "error", () => {});
-	});
-
-	afterEach(async () => {
-		mock.timers.reset();
-		mock.restoreAll();
-		process.env.XDG_DATA_HOME = saved;
-		await rm(root, { recursive: true, force: true });
-	});
-
-	async function stopReason(): Promise<string> {
-		return readFile(viewPaths(SANDBOX).stopped, "utf8");
-	}
 
 	describe("with a view that answers", () => {
 		beforeEach(async () => {
 			await checkView();
 			answer();
 			await setImmediate();
-			mock.timers.tick(VIEW_PROBE_TIMEOUT_MS + 1);
+			monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
 			await checkView();
 		});
 
@@ -103,7 +114,7 @@ describe("superviseView()", () => {
 		it("leaves the reason for the next session", async () => {
 			assert.equal(
 				await stopReason(),
-				"playpen stopped the VM: the masking view exited\n",
+				"playpen is stopping the VM: the masking view exited\n",
 			);
 		});
 	});
@@ -114,20 +125,27 @@ describe("superviseView()", () => {
 		});
 
 		it("starts no second probe while the first is out", async () => {
-			mock.timers.tick(5_000);
+			monotonic += 5_000;
 			await checkView();
 			assert.equal(probes, 1);
 		});
 
 		it("leaves the VM running until the probe has hung for the timeout", async () => {
-			mock.timers.tick(VIEW_PROBE_TIMEOUT_MS);
+			monotonic += VIEW_PROBE_TIMEOUT_MS;
+			await checkView();
+			assert.deepEqual(calls, []);
+		});
+
+		it("takes no step in the host's clock for a hang", async () => {
+			mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			mock.timers.setTime(Date.now() + HOUR_MS);
 			await checkView();
 			assert.deepEqual(calls, []);
 		});
 
 		describe("for longer than the timeout", () => {
 			beforeEach(async () => {
-				mock.timers.tick(VIEW_PROBE_TIMEOUT_MS + 1);
+				monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
 				await checkView();
 			});
 
@@ -138,9 +156,79 @@ describe("superviseView()", () => {
 			it("leaves the reason for the next session", async () => {
 				assert.equal(
 					await stopReason(),
-					"playpen stopped the VM: the masking view stopped responding\n",
+					"playpen is stopping the VM: the masking view stopped responding\n",
 				);
 			});
 		});
+
+		describe("for longer than the timeout, with a stop that fails", () => {
+			beforeEach(async () => {
+				stopFails = true;
+				monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
+				await checkView();
+				await checkView();
+			});
+
+			it("tries the stop again, but kills the view only once", () => {
+				assert.deepEqual(calls, [
+					"kill the view",
+					"stop the VM",
+					"stop the VM",
+				]);
+			});
+		});
+	});
+});
+
+describe("superviseView()", () => {
+	let running: boolean;
+	let unsupervise: () => void;
+	/** Settles when the supervisor stops the VM. */
+	let vmStopped: Promise<void>;
+
+	beforeEach(() => {
+		running = true;
+		alive = false;
+		mock.timers.enable({ apis: ["setTimeout"] });
+		let resolve = () => {};
+		vmStopped = new Promise((settled) => {
+			resolve = settled;
+		});
+		unsupervise = superviseView(SANDBOX, fakeView(), {
+			running: async () => running,
+			stop: async () => {
+				calls.push("stop the VM");
+				resolve();
+			},
+		});
+	});
+
+	afterEach(() => {
+		unsupervise();
+	});
+
+	/** Lets a pass the timer started run to its end, short of any file I/O. */
+	async function settle(): Promise<void> {
+		for (let turn = 0; turn < 10; turn++) await setImmediate();
+	}
+
+	it("checks the view on its own timer, with nothing else calling it", async () => {
+		mock.timers.tick(POLL_MS);
+		await vmStopped;
+		assert.deepEqual(calls, ["stop the VM"]);
+	});
+
+	it("leaves a view alone while the VM is not running", async () => {
+		running = false;
+		mock.timers.tick(POLL_MS);
+		await settle();
+		assert.deepEqual(calls, []);
+	});
+
+	it("checks nothing once it has ended", async () => {
+		unsupervise();
+		mock.timers.tick(POLL_MS);
+		await settle();
+		assert.deepEqual(calls, []);
 	});
 });

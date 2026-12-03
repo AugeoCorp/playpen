@@ -257,7 +257,8 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       the `go` on PATH, into `<data>/share/bin/fuseview-<source hash>`. A
       project with no masks shares the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
-- [x] Supervision: on each pass while the VM is up, the helper checks that
+- [x] Supervision: every few seconds while the VM is up, on its own timer from
+      the moment the view is mounted or adopted, the helper checks that
       `fuseview` still runs and probes the mount with `stat --file-system` in a
       child process, one at a time. A view that exited, or whose probe has run
       15 s, stops the VM: a hung one has its FUSE connection aborted through
@@ -267,8 +268,10 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       `<data>/share/<sandbox>/stopped`, said when the session's shell returns
       and by the next `start`, which clears it. A `start` that finds a running
       VM whose view is gone stops it and boots it fresh. `doctor` warns when
-      fusectl is not mounted. A view that hangs while no helper runs is not
-      watched until the next `start`; the guest waits on it, and nothing leaks.
+      fusectl is not mounted. The helper's guest commands run from `/`, so a
+      hung view cannot block them before the check fires. A view that hangs
+      while no helper runs is caught only once the next `start`'s helper adopts
+      it; until then the guest waits on it, and nothing leaks.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

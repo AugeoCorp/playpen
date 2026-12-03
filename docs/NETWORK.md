@@ -174,19 +174,25 @@ its view serves, so one left building by an interrupted start would be invisible
 to the next, which would take its view away mid-boot.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
-otherwise a dead helper, or a live one, leaves the VM up. On the same pass that
-watches the VM it checks that `fuseview` runs and that the mount answers
+otherwise a dead helper, or a live one, leaves the VM up. Every few seconds
+while the VM runs, on a timer of its own from the moment the view is mounted or
+adopted, it checks that `fuseview` runs and that the mount answers
 `stat --file-system`, run as a child process so a hung mount ties up nothing in
-the helper, one probe at a time. A view that exited, or whose probe has run 15
-s, ends the VM: a hung view first has its FUSE connection aborted through
-`/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted; `doctor`
-warns when it is not) and is killed, since a thread blocked on it, qemu's
-included, cannot die until it goes. Then a force stop through `lima.stop`. The
-reason lands in `share/<sandbox>/stopped` before the stop, so the session whose
-shell ends with the VM prints it, and the next `start` prints it again and
-clears it. A `start` that finds the VM running with its view gone, which can
-only happen while no helper watched, stops the VM and boots it fresh, since qemu
-holds the dead mount and no new view would reach the guest.
+the helper, one probe at a time. A view that exited, or whose probe has run 15 s
+by the monotonic clock, ends the VM: a hung view first has its FUSE connection
+aborted through `/sys/fs/fuse/connections/<minor>/abort` (when fusectl is
+mounted; `doctor` warns when it is not) and is killed, once, since the kernel
+hands a dead connection's number to the next mount. A thread blocked on it,
+qemu's included, cannot die until it goes. Then a force stop through
+`lima.stop`, tried again each pass until it works. The reason lands in
+`share/<sandbox>/stopped` before the stop, so the session whose shell ends with
+the VM prints it, and the next `start` prints it again and clears it. The
+helper's own guest commands run with `--workdir /`: without one, Lima resolves
+each mount's location on the host to pick the guest's directory, and a hung view
+would block them before the check could fire. A `start` that finds the VM
+running with its view gone, which can only happen while no helper watched, stops
+the VM and boots it fresh, since qemu holds the dead mount and no new view would
+reach the guest.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches

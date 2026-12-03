@@ -926,15 +926,15 @@ test("a start says why the helper stopped the VM, once", async (t) => {
 	await mkdir(shareDirOf(sb), { recursive: true });
 	await writeFile(
 		join(shareDirOf(sb), "stopped"),
-		"playpen stopped the VM: the masking view exited\n",
+		"playpen is stopping the VM: the masking view exited\n",
 	);
 	const said = t.mock.method(console, "error", () => {});
 	await run();
 	await run();
 	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
 	assert.deepEqual(
-		lines.filter((line) => line.startsWith("playpen stopped")),
-		["playpen stopped the VM: the masking view exited"],
+		lines.filter((line) => line.startsWith("playpen is stopping")),
+		["playpen is stopping the VM: the masking view exited"],
 	);
 });
 
@@ -1145,13 +1145,13 @@ test("a session whose VM the helper stopped says why when its shell returns", as
 		await mkdir(shareDirOf(sb), { recursive: true });
 		await writeFile(
 			join(shareDirOf(sb), "stopped"),
-			"playpen stopped the VM: the masking view stopped responding\n",
+			"playpen is stopping the VM: the masking view stopped responding\n",
 		);
 	});
 	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
 	assert.ok(
 		lines.includes(
-			"playpen stopped the VM: the masking view stopped responding",
+			"playpen is stopping the VM: the masking view stopped responding",
 		),
 		lines.join("\n"),
 	);
