@@ -1,7 +1,6 @@
 // Package mask holds the rules of a masked view of a project: which paths
-// the guest may not reach, and which files the host has kept at them. It
-// knows nothing of FUSE or of any operating system, so every backend that
-// serves a view applies the same rules.
+// the guest may not reach. It knows nothing of FUSE or of any operating
+// system, so every backend that serves a view applies the same rules.
 //
 // Paths are slash-separated and relative to the project root, which is ".".
 package mask
@@ -11,7 +10,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // Rules are the masked entries of one project.
@@ -74,39 +72,4 @@ func (r Rules) EntriesIn(directory string) []string {
 		}
 	}
 	return names
-}
-
-// Identity tells one host file from every other, including a later file
-// that reuses its inode number. Birth is the file's creation time in
-// nanoseconds, or zero where the file system does not keep one; without it,
-// a new file that reuses the number is refused too.
-type Identity struct {
-	Device uint64
-	Inode  uint64
-	Birth  int64
-}
-
-// Record remembers every file that has stood at a masked entry. A file keeps
-// its identity when the host renames or links it to another name, so it can
-// be refused there too. The zero Record is empty and ready to use.
-type Record struct {
-	mutex      sync.Mutex
-	identities map[Identity]bool
-}
-
-// Add remembers a file found at a masked entry.
-func (r *Record) Add(identity Identity) {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	if r.identities == nil {
-		r.identities = map[Identity]bool{}
-	}
-	r.identities[identity] = true
-}
-
-// Has is true for a file that has stood at a masked entry.
-func (r *Record) Has(identity Identity) bool {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-	return r.identities[identity]
 }
