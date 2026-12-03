@@ -68,6 +68,7 @@ func TestFuseview(t *testing.T) {
 	t.Run("exits 0 when it stops while another mount namespace has a copy of the view", func(t *testing.T) {
 		project := newProject(t, map[string]string{"readme": "public"})
 		mountpoint := t.TempDir()
+		requireMountNamespace(t)
 		running := startFuseview(t, binary, project, mountpoint, ".env")
 		copyInNewNamespace(t)
 
@@ -138,12 +139,27 @@ func (f fuseview) stop(signal syscall.Signal) (string, error) {
 	return string(rest) + f.stderr.String(), err
 }
 
+// unshareMountNamespace is the command that runs the rest of its arguments in
+// a new mount namespace, without needing root.
+var unshareMountNamespace = []string{"unshare", "--user", "--map-root-user", "--mount"}
+
+// requireMountNamespace skips a test that needs a mount namespace where none
+// can be made. Called before anything is mounted, so a skip leaves no view
+// behind.
+func requireMountNamespace(t *testing.T) {
+	t.Helper()
+	probe := exec.Command(unshareMountNamespace[0], append(unshareMountNamespace[1:], "true")...)
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("skipped: unshare cannot make a mount namespace here (%v): %s", err, output)
+	}
+}
+
 // copyInNewNamespace keeps a mount namespace made now, with its copy of every
 // mount, for the rest of the test, as bwrap does for the VM it starts once
 // the view is up. cat echoing a line back shows it runs in there.
 func copyInNewNamespace(t *testing.T) {
 	t.Helper()
-	copied := exec.Command("unshare", "--user", "--map-root-user", "--mount", "cat")
+	copied := exec.Command(unshareMountNamespace[0], append(unshareMountNamespace[1:], "cat")...)
 	input, err := copied.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +169,15 @@ func copyInNewNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := copied.Start(); err != nil {
-		t.Skipf("skipped: unshare cannot run (%v), so no mount namespace can be made", err)
+		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		copied.Process.Kill()
 		copied.Wait()
 	})
 	io.WriteString(input, "copied\n")
-	if line, _ := bufio.NewReader(output).ReadString('\n'); line != "copied\n" {
-		t.Skip("skipped: unshare cannot make a mount namespace here")
+	if line, err := bufio.NewReader(output).ReadString('\n'); line != "copied\n" {
+		t.Fatalf("unshare wrote %q (%v), want copied", line, err)
 	}
 }
 
