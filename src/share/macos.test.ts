@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { liveView, mountedView, prepareView, startView } from "./macos.ts";
+import { liveView, prepareView, startView } from "./macos.ts";
 
 describe("macos", () => {
 	describe("prepareView()", () => {
@@ -24,12 +24,6 @@ describe("macos", () => {
 	describe("liveView()", () => {
 		it("finds none", async () => {
 			assert.equal(await liveView(), undefined);
-		});
-	});
-
-	describe("mountedView()", () => {
-		it("finds none", async () => {
-			assert.equal(await mountedView(), undefined);
 		});
 	});
 });

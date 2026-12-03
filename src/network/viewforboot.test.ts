@@ -16,7 +16,7 @@ function viewWith(masked: string[], name: string): View {
 		masked,
 		version: 1,
 		alive: async () => true,
-		probe: async () => true,
+		probe: async () => {},
 		kill: async () => {},
 		stop: async () => {
 			calls.push(`stop the ${name} view`);
@@ -84,31 +84,10 @@ describe("viewForBoot()", () => {
 	}
 
 	describe("when no view is asked for", () => {
-		describe("with a clone that shares the project itself", () => {
-			beforeEach(async () => {
-				await cloneShares(SHARES_PROJECT);
-			});
-
-			it("boots with no view", async () => {
-				const view = await viewForBoot(SANDBOX, INSTANCE, undefined, false);
-				assert.equal(view, undefined);
-				assert.deepEqual(calls, []);
-			});
-		});
-
-		describe("with a clone that shares the view's mountpoint", () => {
-			beforeEach(async () => {
-				await cloneShares(sharesView());
-			});
-
-			it("refuses rather than show the guest an empty directory, saying how to rebuild", async () => {
-				await assert.rejects(viewForBoot(SANDBOX, INSTANCE, undefined, false), {
-					message:
-						`${INSTANCE} shares the masking view's mountpoint, but no view was asked for, so the guest would see an empty directory\n` +
-						"  rebuild it: playpen remove --yes && playpen start",
-				});
-				assert.deepEqual(calls, []);
-			});
+		it("boots with no view", async () => {
+			const view = await viewForBoot(SANDBOX, INSTANCE, undefined, false);
+			assert.equal(view, undefined);
+			assert.deepEqual(calls, []);
 		});
 	});
 

@@ -7,7 +7,6 @@ import { attach } from "../sh.ts";
 import { liveView, startView } from "../share/platform.ts";
 import {
 	abandonView,
-	namesViewMount,
 	readViewRequest,
 	sharesViewAsProject,
 	VIEW_PROBE_TIMEOUT_MS,
@@ -316,8 +315,7 @@ export async function runHelper(
  * when it starts. A reattach adopts the view the VM booted with: qemu holds
  * that mount, so a new one at the same place would never reach the guest. A
  * fresh boot first stops any view a killed helper left running, whose masks
- * may since have changed. With no view asked for, a clone that shares the
- * mountpoint is refused rather than shown an empty directory.
+ * may since have changed.
  *
  * The last check before Lima boots, from the lima.yaml it boots from: a
  * project with masks whose clone does not share the view is never booted,
@@ -330,16 +328,8 @@ export async function viewForBoot(
 	request: ViewRequest | undefined,
 	reattach: boolean,
 ): Promise<View | undefined> {
+	if (request === undefined) return undefined;
 	const limaYaml = await lima.readConfig(instance);
-	if (request === undefined) {
-		if (limaYaml !== undefined && namesViewMount(limaYaml, sandbox)) {
-			throw new Error(
-				`${instance} shares the masking view's mountpoint, but no view was asked for, so the guest would see an empty directory\n` +
-					"  rebuild it: playpen remove --yes && playpen start",
-			);
-		}
-		return undefined;
-	}
 	if (
 		limaYaml === undefined ||
 		!sharesViewAsProject(limaYaml, sandbox, request.project)
@@ -405,11 +395,11 @@ export function superviseView(
 }
 
 /**
- * One pass of the supervisor. A view that has exited, hung or lost its
- * connection leaves the guest without its project, so the VM is stopped and
- * the reason left for the next session to say. The supervisor runs a pass
- * only while qemu runs, so the reason is true. What fails of taking the view
- * down or stopping the VM is tried again on the next pass.
+ * One pass of the supervisor. A view that has exited or hung leaves the guest
+ * without its project, so the VM is stopped and the reason left for the next
+ * session to say. The supervisor runs a pass only while qemu runs, so the
+ * reason is true. What fails of taking the view down or stopping the VM is
+ * tried again on the next pass.
  *
  * The probe is a child process, since a stat from here would hold one of
  * Node's few threadpool threads for as long as the view hangs. One runs at a
@@ -423,13 +413,11 @@ export function viewCheck(
 	stopVm: () => Promise<void>,
 ): () => Promise<void> {
 	let probingSince: number | undefined;
-	let connectionGone = false;
 	let failure: ViewFailure | undefined;
 	let abandoned = false;
 
 	async function failed(): Promise<ViewFailure | undefined> {
 		if (!(await view.alive())) return "exited";
-		if (connectionGone) return "hung";
 		if (probingSince !== undefined)
 			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
 				? "hung"
@@ -437,12 +425,8 @@ export function viewCheck(
 		probingSince = performance.now();
 		void view
 			.probe()
-			.then(
-				(answered) => {
-					connectionGone = !answered;
-				},
-				(err: unknown) =>
-					say(`warning: could not probe the masking view: ${err}`),
+			.catch((err: unknown) =>
+				say(`warning: could not probe the masking view: ${err}`),
 			)
 			.finally(() => {
 				probingSince = undefined;

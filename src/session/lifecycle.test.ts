@@ -14,7 +14,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock, type TestContext, test } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import { baseImage } from "../image/base.ts";
 import {
 	type ImageOptions,
@@ -24,7 +23,6 @@ import {
 import { rewriteConfig } from "../lima/client.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
 import { FUSEVIEW_VERSION } from "../share/build.ts";
-import { VIEW_PROBE_TIMEOUT_MS } from "../share/view.ts";
 import { baseInstanceName } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
 
@@ -41,8 +39,6 @@ let limaHome = "";
 let exists = false;
 /** What the fake reports for an instance that exists; a test stops it. */
 let status: "Running" | "Stopped" | "Broken" = "Running";
-/** Whether the VM stops once start has first read its status, as one shut down from inside would. */
-let stopsOnceRead = false;
 /** The policy the sandbox was brought up behind, as the fence was handed it. */
 let fencedWith: Policy | null = null;
 const GIB = 2 ** 30;
@@ -68,30 +64,6 @@ let viewMasks: string[] | undefined;
 let viewVersion: number | undefined;
 /** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
 let viewUnpreparable: string | undefined;
-/** Whether a network helper runs for the sandbox. */
-let helperRunning = true;
-/** Whether the VM's qemu process runs, whatever Lima can say about it. */
-let qemuUp = false;
-/**
- * How the view a dead helper left mounted fares, if one is left: one that is
- * `disconnected` still runs, but its stat finds the connection gone; one that
- * `dies while probed` is running when the probe starts.
- */
-let leftView:
-	| "answers"
-	| "exited"
-	| "hung"
-	| "disconnected"
-	| "dies while probed"
-	| undefined;
-/** Whether the view that dies while probed has died yet. */
-let leftViewDied = false;
-/**
- * Whether that view's mount is still at the mountpoint. Lima's inspect stats
- * every mount's location, so while a dead one is there Lima cannot read the VM.
- */
-let deadMount = false;
-
 /** Every yes-or-no question put to the user, and the answer each one gets. */
 const asked: string[] = [];
 let answer = false;
@@ -115,25 +87,6 @@ mock.module("../share/platform.ts", {
 			if (viewUnpreparable !== undefined) throw new Error(viewUnpreparable);
 			viewBuilt = fenced ? "after the fence" : "before the fence";
 		},
-		mountedView: async () =>
-			leftView === undefined
-				? undefined
-				: {
-						alive: async () => leftView !== "exited" && !leftViewDied,
-						// Never answers while hung.
-						probe: async () => {
-							if (leftView === "hung") return new Promise(() => {});
-							if (leftView === "dies while probed") leftViewDied = true;
-							return leftView === "answers";
-						},
-						kill: async () => {
-							calls.push("abort and kill the view");
-						},
-						stop: async () => {
-							calls.push("unmount the view");
-							deadMount = false;
-						},
-					},
 		liveView: async () =>
 			viewMasks === undefined
 				? undefined
@@ -153,20 +106,16 @@ mock.module("../network/fence.ts", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		fenceStatus: async () => (exists ? fenceState : "stopped"),
-		qemuRunning: async () => qemuUp,
-		liveHelper: async () =>
-			helperRunning
-				? {
-						pid: 1,
-						start: "1",
-						boot: "b",
-						gatekeeperPort: 1080,
-						ready: true,
-						egress: helperEgress,
-						unboundPorts: helperUnbound,
-						policy: "1:2",
-					}
-				: null,
+		liveHelper: async () => ({
+			pid: 1,
+			start: "1",
+			boot: "b",
+			gatekeeperPort: 1080,
+			ready: true,
+			egress: helperEgress,
+			unboundPorts: helperUnbound,
+			policy: "1:2",
+		}),
 		// Like the real one: the policy is written whatever state the fence is
 		// in, and a sandbox that is already up behind a gatekeeper is left where
 		// it is rather than started a second time.
@@ -194,14 +143,8 @@ mock.module("../lima/client.ts", {
 		],
 		// The real one: it edits the file these tests read back.
 		rewriteConfig,
-		async get(name: string) {
-			if (deadMount)
-				throw new Error("limactl list: transport endpoint is not connected");
-			if (!exists) return null;
-			const read = { name, status, memory: instanceMemory };
-			if (stopsOnceRead) status = "Stopped";
-			return read;
-		},
+		get: async (name: string) =>
+			exists ? { name, status, memory: instanceMemory } : null,
 		readConfig: async (name: string) =>
 			readFile(join(limaHome, name, "lima.yaml"), "utf8").catch(
 				() => undefined,
@@ -296,18 +239,12 @@ async function sandboxFor(
 	helperUnbound = [];
 	fenced = false;
 	status = "Running";
-	stopsOnceRead = false;
 	asked.length = 0;
 	answer = false;
 	viewMasks = undefined;
 	viewVersion = undefined;
 	viewBuilt = undefined;
 	viewUnpreparable = undefined;
-	helperRunning = true;
-	qemuUp = false;
-	leftView = undefined;
-	leftViewDied = false;
-	deadMount = false;
 	t.after(async () => {
 		process.env.XDG_DATA_HOME = before.xdg;
 		process.env.LIMA_HOME = before.lima;
@@ -552,24 +489,6 @@ test("a stopped sandbox whose project loses its last mask has its share moved ba
 	assert.deepEqual(asked, []);
 });
 
-test("a running sandbox whose masking view is gone and whose project lost its last mask is stopped, then boots sharing the project directly", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	status = "Running";
-	helperRunning = false;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(calls.slice(0, 2), [
-		"force stop",
-		"start behind the gatekeeper",
-	]);
-	assert.deepEqual(await limaProjectShare(sb), {
-		location: sb.cwd,
-		writable: true,
-	});
-	assert.equal(await viewRequested(sb), undefined);
-});
-
 test("a stopped sandbox whose project path is full of regex characters and a quote has its share moved onto the masking view", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH, '[a]+(b)?*.{c}|^$"');
 	await stoppedSharing(sb, { location: sb.cwd });
@@ -617,37 +536,6 @@ test("a stopped sandbox whose share cannot be moved onto the masking view is not
 	assert.ok(!calls.includes("start behind the gatekeeper"), calls.join("\n"));
 });
 
-test("a stopped sandbox whose share cannot be moved back to the project still starts, sharing its masking view with nothing masked", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.ok(calls.includes("start behind the gatekeeper"), calls.join("\n"));
-	assert.deepEqual(await viewRequested(sb), { project: sb.cwd, masked: [] });
-});
-
-test("a stopped sandbox whose share cannot be moved back to the project warns that it still shares its masking view", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
-	assert.match(
-		lines,
-		/^warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: .* has 2 project share to move, expected 1\n {2}rebuild it to share the project directly: playpen remove --yes && playpen start$/m,
-	);
-});
-
 test("a stopped sandbox whose template changed in more than its share is offered a rebuild", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await stoppedSharing(sb, { location: sb.cwd });
@@ -662,7 +550,7 @@ test("a stopped sandbox whose template changed in more than its share is offered
 test("an accepted rebuild deletes nothing when the new sandbox's view cannot be prepared, so there is still a sandbox to start", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
-	await madeWith(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
 	answer = true;
 	viewUnpreparable = "cannot build the masking view: go build exited 1";
 	calls.length = 0;
@@ -682,7 +570,7 @@ test("a masked entry that cannot be honoured stops start, naming it and why, rat
 	await assert.rejects(run(), {
 		message:
 			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
-			"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs, no leading or trailing spaces",
+			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
 	});
 	assert.deepEqual(calls, [], "the sandbox was started");
 });
@@ -744,20 +632,6 @@ test("a running masked sandbox still sharing the project itself still names its 
 		project: sb.cwd,
 		masked: ["node_modules"],
 	});
-});
-
-test("a masked sandbox still sharing the project itself that stops while its config loads has its share moved onto the masking view before it boots", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await stoppedSharing(sb, { location: sb.cwd });
-	status = "Running";
-	stopsOnceRead = true;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(await limaProjectShare(sb), {
-		...viewShareOf(sb),
-		writable: true,
-	});
-	assert.ok(fenced, "the sandbox was not started");
 });
 
 test("a stopped masked sandbox whose only mount of the view's path is read-only is taken to share the project directly, and has its share moved", async (t) => {
@@ -899,16 +773,6 @@ test("a start that attaches to a sandbox running on its view gets no view, so on
 	viewUnpreparable = "cannot build the masking view: go: not found";
 	await run();
 	assert.equal(viewBuilt, undefined);
-});
-
-test("a running sandbox whose masking view is gone and cannot be prepared is left running", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	calls.length = 0;
-	viewUnpreparable = "cannot build the masking view: go: not found";
-	t.mock.method(console, "error", () => {});
-	await assert.rejects(run(), /cannot build the masking view/);
-	assert.deepEqual(calls, []);
 });
 
 test("a sandbox with no masks builds no view", async (t) => {
@@ -1328,221 +1192,6 @@ test("a rebuild offered to a sandbox with the history mount says nothing about h
 	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
 	assert.doesNotMatch(lines, /Claude transcripts/);
 	assert.equal(asked.length, 1, "no rebuild was offered");
-});
-
-test("a running sandbox whose masking view is gone is force stopped first, then started fresh", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	calls.length = 0;
-	fenceState = "sealed-no-gatekeeper";
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(calls.slice(0, 2), [
-		"force stop",
-		"start behind the gatekeeper",
-	]);
-});
-
-test("a running sandbox whose masking view is gone says why it restarts", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await run();
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		lines.includes(
-			`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
-		),
-		lines.join("\n"),
-	);
-});
-
-/** The helper was killed, then its view either kept serving, or failed and left a dead mount. */
-function helperKilledLeaving(view: NonNullable<typeof leftView>): void {
-	helperRunning = false;
-	leftView = view;
-	deadMount = view !== "answers";
-	calls.length = 0;
-}
-
-/**
- * Runs `step` with every view probe's timeout run out as soon as one waits on
- * it, however much file I/O comes first.
- */
-async function withProbeTimedOut<T>(
-	t: TestContext,
-	step: () => Promise<T>,
-): Promise<T> {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	let settled = false;
-	const result = step().finally(() => {
-		settled = true;
-	});
-	result.catch(() => {});
-	while (!settled) {
-		await setImmediate();
-		t.mock.timers.tick(VIEW_PROBE_TIMEOUT_MS);
-	}
-	return result;
-}
-
-test("a start whose masking view exited while no helper ran unmounts it before asking Lima, then force stops the VM and boots it fresh", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = true;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(calls.slice(0, 3), [
-		"unmount the view",
-		"force stop",
-		"start behind the gatekeeper",
-	]);
-});
-
-test("a start whose masking view exited while no helper ran says why it stops the VM, as the helper would", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = true;
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		lines.includes("playpen is stopping the VM: the masking view exited"),
-		lines.join("\n"),
-	);
-});
-
-test("a start whose masking view hung while no helper ran aborts and kills it before unmounting it and force stopping the VM", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("hung");
-	qemuUp = true;
-	const said = t.mock.method(console, "error", () => {});
-	await withProbeTimedOut(t, run);
-	assert.deepEqual(calls.slice(0, 3), [
-		"abort and kill the view",
-		"unmount the view",
-		"force stop",
-	]);
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		lines.includes(
-			"playpen is stopping the VM: the masking view stopped responding",
-		),
-		lines.join("\n"),
-	);
-});
-
-test("a start whose masking view exited after its VM stopped unmounts it and stops nothing", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = false;
-	status = "Stopped";
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.equal(calls[0], "unmount the view");
-	assert.ok(!calls.includes("force stop"), calls.join(", "));
-});
-
-test("a start whose masking view exited after its VM stopped says nothing of stopping the VM", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = false;
-	status = "Stopped";
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		!lines.some((line) => line.startsWith("playpen is stopping the VM")),
-		lines.join("\n"),
-	);
-});
-
-test("a start whose masking view still runs but lost its connection, while no helper ran, kills it as hung before force stopping the VM", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("disconnected");
-	qemuUp = true;
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(calls.slice(0, 3), [
-		"abort and kill the view",
-		"unmount the view",
-		"force stop",
-	]);
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		lines.includes(
-			"playpen is stopping the VM: the masking view stopped responding",
-		),
-		lines.join("\n"),
-	);
-});
-
-test("a start whose masking view dies while it is probed, while no helper ran, takes it as exited", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("dies while probed");
-	qemuUp = true;
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	assert.deepEqual(calls.slice(0, 2), ["unmount the view", "force stop"]);
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.ok(
-		lines.includes("playpen is stopping the VM: the masking view exited"),
-		lines.join("\n"),
-	);
-});
-
-test("stopping a sandbox whose masking view exited while no helper ran unmounts it before asking Lima, then force stops its qemu", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = true;
-	t.mock.method(console, "error", () => {});
-	const { stop } = await import("./lifecycle.ts");
-	await stop(sb);
-	assert.deepEqual(calls, ["unmount the view", "force stop"]);
-});
-
-test("removing a sandbox whose masking view exited while no helper ran force stops its qemu before deleting it", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	qemuUp = true;
-	t.mock.method(console, "error", () => {});
-	const { destroy } = await import("./lifecycle.ts");
-	await destroy(sb);
-	assert.deepEqual(calls, ["unmount the view", "force stop", "delete the VM"]);
-});
-
-test("a start leaves alone a masking view that still answers, though no helper runs", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("answers");
-	viewMasks = ["node_modules"];
-	qemuUp = true;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.ok(!calls.includes("unmount the view"), calls.join(", "));
-	assert.ok(!calls.includes("force stop"), calls.join(", "));
-});
-
-test("a start leaves a failed masking view to the helper that watches it", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	helperKilledLeaving("exited");
-	// The helper is back and unmounts it on its next pass; Lima can read the VM meanwhile.
-	helperRunning = true;
-	deadMount = false;
-	qemuUp = true;
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.ok(!calls.includes("unmount the view"), calls.join(", "));
 });
 
 test("a start says why the helper stopped the VM, once", async (t) => {

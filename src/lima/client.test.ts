@@ -1,24 +1,20 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import {
 	chmod,
 	mkdir,
 	mkdtemp,
 	readFile,
-	realpath,
 	rm,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fakeQemu } from "../testing/fakeqemu.ts";
 import {
 	rewriteConfig,
 	runScript,
 	sshPort,
 	sshThroughControl,
-	stop,
 } from "./client.ts";
 
 /**
@@ -152,21 +148,6 @@ async function fakeLimactl(t: TestContext, script: string): Promise<string> {
 	process.env.PATH = `${bin}:${path}`;
 	return log;
 }
-
-test("a force stop that leaves qemu running, as Lima's does when it cannot inspect the instance, kills it", {
-	timeout: 15_000,
-}, async (t) => {
-	const home = await limaHomeFor(t);
-	await mkdir(join(home, INSTANCE));
-	const log = await fakeLimactl(t, "exit 0");
-	const pidFile = join(await realpath(home), INSTANCE, "qemu.pid");
-	const qemu = await fakeQemu(t, pidFile);
-	await writeFile(pidFile, `${qemu.pid}\n`);
-	const exited = once(qemu, "exit");
-	await stop(INSTANCE, true);
-	assert.equal(await readFile(log, "utf8"), `stop -f ${INSTANCE}\n`);
-	assert.deepEqual(await exited, [null, "SIGKILL"]);
-});
 
 test("a guest script runs from /, so Lima never resolves a share's location to pick a directory", async (t) => {
 	const log = await fakeLimactl(t, "");

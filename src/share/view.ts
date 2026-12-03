@@ -4,7 +4,7 @@ import { z } from "zod";
 import { shareDir } from "../config.ts";
 import { writeAtomic } from "../fs.ts";
 import { describeIssue } from "../issue.ts";
-import { entryPattern, entryStartPattern } from "../lima/entry.ts";
+import { entryPattern } from "../lima/entry.ts";
 import { assertSandboxName } from "../session/identity.ts";
 import { ownerSchema } from "../session/proc.ts";
 
@@ -32,12 +32,11 @@ export interface View {
 	/** Whether the view's process still runs. */
 	alive(): Promise<boolean>;
 	/**
-	 * Resolves true once the mounted view answers a stat, false once the stat
-	 * finds its connection gone, and never while it hangs. Rejects when the
-	 * stat fails any other way, which says nothing of the view. The stat runs
-	 * in a child process, so a hung one ties up nothing here.
+	 * Resolves once a stat of the mounted view returns, whatever it says, and
+	 * never while the view hangs. The stat runs in a child process, so a hung
+	 * one ties up nothing here.
 	 */
-	probe(): Promise<boolean>;
+	probe(): Promise<void>;
 	/**
 	 * Aborts the view's connection, so nothing blocked on it waits any longer,
 	 * then kills it, stopped or not.
@@ -62,11 +61,6 @@ export interface Share {
 	): Promise<View>;
 	/** The view this sandbox's last helper mounted, if it still runs. */
 	liveView(sandbox: string): Promise<View | undefined>;
-	/**
-	 * The view this sandbox's last helper mounted, while its mount is still at
-	 * the mountpoint, whether or not it still runs.
-	 */
-	mountedView(sandbox: string): Promise<View | undefined>;
 }
 
 /** How long the view may take to answer a stat before it counts as hung. */
@@ -181,18 +175,6 @@ export async function readViewRequest(
 	const result = viewRequest.safeParse(parsed);
 	if (!result.success) throw new Error(describeIssue(result.error, path));
 	return result.data;
-}
-
-/**
- * Whether the clone's lima.yaml has Lima share this sandbox's view mountpoint
- * at all. Broader than the project-share entry `start` checks for: with no
- * view mounted there, any share of it shows the guest an empty directory.
- * `mountsFor` in session/lifecycle.ts writes `location` first.
- */
-export function namesViewMount(limaYaml: string, sandbox: string): boolean {
-	return entryStartPattern({ location: viewPaths(sandbox).mount }).test(
-		limaYaml,
-	);
 }
 
 /**
