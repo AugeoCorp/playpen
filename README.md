@@ -115,14 +115,17 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   other name, or moves out of a masked path, is shared like the rest of the
   project. `docs/PLAN.md` (section 7) lists the narrow cases the view does not
   catch.
-- Whether a sandbox shares a view is fixed when it is made, so a project that
-  gains its first mask or loses its last is offered a rebuild, as is every
-  sandbox masked before the view existed. The offer repeats on every start until
-  it is taken. Until then a stopped sandbox with masks does not start, since the
-  guest would read its masked paths, and one already running keeps running with
-  a warning.
+- A sandbox's project share moves onto the view when its project gains its first
+  mask, and off it when it loses its last, at the VM's next boot and with no
+  rebuild. A stopped sandbox whose share cannot be moved onto the view does not
+  start, since the guest would read its masked paths; `start` says to rebuild
+  it.
 - The one exception to the guard: masks added or changed while the VM runs take
-  effect at its next start, `playpen stop && playpen start`.
+  effect at its next start, `playpen stop && playpen start`, and `start` warns
+  until then.
+- If the view exits or stops responding, playpen force-stops the VM, since the
+  guest has no project without it, and says why when the session's shell returns
+  and again at the next `start`.
 - A `masked` entry that cannot be honoured, such as an absolute path, one that
   leaves the project, or a glob, stops `start` with the entry and the reason,
   rather than being skipped and shared.

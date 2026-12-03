@@ -1,7 +1,6 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defaults, limaHome, templatesDir } from "../config.ts";
-import { writeAtomic } from "../fs.ts";
+import { defaults, templatesDir } from "../config.ts";
 import { ensureBase, findBase } from "../image/bake.ts";
 import { baseImage } from "../image/base.ts";
 import {
@@ -11,17 +10,31 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
-import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
+import { entryPattern } from "../lima/entry.ts";
+import {
+	bringUp,
+	fenceStatus,
+	liveHelper,
+	qemuRunning,
+	settledFenceStatus,
+} from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
 	NO_EGRESS_ADVICE,
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView, prepareView } from "../share/platform.ts";
+import { liveView, mountedView, prepareView } from "../share/platform.ts";
 import {
+	abandonView,
+	readStopReason,
 	sharesViewAsProject,
+	VIEW_PROBE_TIMEOUT_MS,
+	VIEW_STOP_REASONS,
+	type View,
+	type ViewFailure,
 	viewPaths,
+	writeStopReason,
 	writeViewRequest,
 } from "../share/view.ts";
 import * as history from "./history.ts";
@@ -57,18 +70,22 @@ function templatePath(sb: Sandbox): string {
 	return join(templatesDir(), `${sb.sandbox}.yaml`);
 }
 
-function renderFor(sb: Sandbox, masks: readonly string[]) {
-	return render(baseImage, {
+function renderFor(
+	sb: Sandbox,
+	viewed: boolean,
+): { yaml: string; hash: string } {
+	const rendered = render(baseImage, {
 		...defaults,
-		mount: projectMount(sb, masks.length > 0),
+		mount: projectMount(sb, viewed),
 	});
+	return { yaml: `${serialize(rendered)}\n`, hash: rendered.contentHash };
 }
 
 /**
  * With masks, Lima shares the project's masking view, shown at the project's
- * own path, so the guest never reads a masked path. Fixed when the clone is
- * made: a sandbox that gains its first mask or loses its last differs from
- * its template, and `start` offers the rebuild.
+ * own path, so the guest never reads a masked path. A sandbox that gains its
+ * first mask or loses its last has this moved in its lima.yaml, by
+ * `moveProjectShare`, rather than being rebuilt.
  */
 function projectMount(sb: Sandbox, viewed: boolean): ProjectMount {
 	if (!viewed) return { location: sb.cwd };
@@ -227,10 +244,8 @@ interface Template {
 /** Loads the project config, so it is read once per command and reused. */
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
-	const rendered = renderFor(sb, masked);
 	return {
-		yaml: `${serialize(rendered)}\n`,
-		hash: rendered.contentHash,
+		...renderFor(sb, masked.length > 0),
 		memory,
 		masks: masked,
 		mounts,
@@ -290,18 +305,56 @@ async function giveCloneItsMounts(
 	masks: readonly string[],
 	readOnly: readonly string[],
 ): Promise<void> {
-	const path = join(limaHome(), sb.instance, "lima.yaml");
-	const yaml = await readFile(path, "utf8");
-	const found = yaml.match(NO_MOUNTS)?.length ?? 0;
-	if (found !== 1) {
+	await lima.rewriteConfig(
+		sb.instance,
+		NO_MOUNTS,
+		mountsFor(sb, masks, readOnly),
+		"empty `mounts` to fill in",
+	);
+}
+
+/**
+ * Where Lima shares the project from is the one thing a mask changes about a
+ * sandbox's template, and Lima reads it from lima.yaml only at boot. So a
+ * stopped sandbox has it moved there, keeping its disk. In any other state,
+ * Broken included, a guest may still be up on the share it booted with, so the
+ * file is left alone until a restart, which `checkMasksInView` asks for.
+ * A failed move onto the view refuses the start, so a masked sandbox never
+ * boots sharing the project directly. A failed move off it only warns: the
+ * view is still shared, and serves the project with nothing masked.
+ */
+async function moveProjectShare(
+	sb: Sandbox,
+	instance: lima.Instance,
+	masks: readonly string[],
+): Promise<void> {
+	const viewed = masks.length > 0;
+	if ((await sharesView(sb)) === viewed || !lima.isStopped(instance)) return;
+	const where = viewed ? "through its masking view" : "directly";
+	try {
+		await lima.rewriteConfig(
+			sb.instance,
+			entryPattern(projectShare(sb, !viewed)),
+			JSON.stringify(projectShare(sb, viewed)),
+			"project share to move",
+		);
+	} catch (err) {
+		const reason = err instanceof Error ? err.message : String(err);
+		if (!viewed) {
+			console.error(
+				`warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: ${reason}`,
+			);
+			console.error(
+				`  rebuild it to share the project directly: playpen remove --yes && playpen start`,
+			);
+			return;
+		}
 		throw new Error(
-			`cloned ${path} has ${found} empty \`mounts\` to fill in, expected 1`,
+			`could not share the project ${where}, so the sandbox was not started: ${reason}\n` +
+				`  rebuild it: playpen remove --yes && playpen start`,
 		);
 	}
-	await writeAtomic(
-		path,
-		yaml.replace(NO_MOUNTS, () => mountsFor(sb, masks, readOnly)),
-	);
+	console.error(`the sandbox now shares the project ${where}`);
 }
 
 const GIB = 2 ** 30;
@@ -346,10 +399,12 @@ async function applyMasks(
 }
 
 /**
- * A sandbox whose rebuild was declined still shares the project itself, so it
- * is not booted: the guest would read its masked paths. One already running
- * keeps going, as does one whose view masks other paths, since the view's
- * masks are fixed while it runs; both take the config at their next start.
+ * Runs after `moveProjectShare`, so a stopped sandbox has had its share moved
+ * onto the view. One that still shares the project itself, with masks, is not
+ * booted: the guest would read its masked paths. One already running keeps
+ * going, since it keeps the share it booted with until it restarts, as does
+ * one whose view masks other paths, since the view's masks are fixed while it
+ * runs; both take the config at their next start.
  */
 async function checkMasksInView(
 	sb: Sandbox,
@@ -368,7 +423,7 @@ async function checkMasksInView(
 			`warning: this sandbox shares the project directly, so the guest can read its masked paths`,
 		);
 		console.error(
-			`  rebuild it to share them masked: playpen remove --yes && playpen start`,
+			`  restart it to share them masked: playpen stop && playpen start`,
 		);
 		return;
 	}
@@ -396,7 +451,16 @@ async function changedTemplate(
 		return null;
 	}
 	if (current.yaml === previous) return null;
+	if (differsOnlyInShare(sb, current, previous)) return null;
 	return `the image or ${CONFIG_FILE} changed since this sandbox was created.`;
+}
+
+function differsOnlyInShare(
+	sb: Sandbox,
+	current: Template,
+	previous: string,
+): boolean {
+	return renderFor(sb, current.masks.length === 0).yaml === previous;
 }
 
 /**
@@ -451,8 +515,9 @@ async function historyOnVmDisk(sb: Sandbox): Promise<boolean> {
 }
 
 /**
- * Whether Lima shares the masking view as the project, from what it was given
- * when the clone was made. That, not the config, decides whether a view runs.
+ * Whether Lima shares the masking view as the project, from the clone's
+ * lima.yaml, where `moveProjectShare` keeps it. That, not the config, decides
+ * whether a view runs.
  */
 async function sharesView(sb: Sandbox): Promise<boolean> {
 	const yaml = await lima.readConfig(sb.instance);
@@ -508,10 +573,11 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
-	if (await sharesView(sb)) await prepareView();
+	const viewed = await sharesView(sb);
+	if (viewed) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		template.masks.length > 0
+		viewed || template.masks.length > 0
 			? { project: sb.cwd, masked: template.masks }
 			: undefined,
 	);
@@ -572,10 +638,15 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
+	await readyForLima(sb);
 	const found = await lima.get(sb.instance);
 	const template = found ? await renderTemplate(sb) : undefined;
 	// Read again: loading the config can wait on its trust prompt for as long as
 	// the person takes, and a VM that stopped meanwhile is checked as stopped.
+	// Once any earlier helper has settled, too: an interrupted start's helper
+	// may be booting a VM that reads Stopped from a lima.yaml Lima has already
+	// read, which `moveProjectShare` must not rewrite under it.
+	if (found) await settledFenceStatus(sb.sandbox, sb.instance);
 	const existing = found && (await lima.get(sb.instance));
 
 	let rebuilding = false;
@@ -597,9 +668,16 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
-			await checkMasksInView(sb, existing, template.masks);
-			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
-			await applyMemory(existing, template.memory);
+			// Before the VM is touched, as for a new sandbox below, so a view that
+			// cannot be built leaves the instance as it was.
+			if (template.masks.length > 0) await prepareView();
+			// Before the share moves, which only moves for a stopped VM: one
+			// running on a view that is gone is stopped here, and so moved too.
+			const instance = await stopWithoutView(sb, existing);
+			await moveProjectShare(sb, instance, template.masks);
+			await checkMasksInView(sb, instance, template.masks);
+			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
+			await applyMemory(instance, template.memory);
 			// In every other state, including a sandbox that is already up: a
 			// stopped VM is started, one that survived its helper gets another
 			// gatekeeper, and a running one has its policy rewritten, which is
@@ -679,6 +757,132 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 }
 
 /**
+ * Before anything asks Lima about the sandbox, in `start`, `stop` and
+ * `remove`: Lima cannot inspect an instance whose dead view is still at a
+ * mount's location, and blocks on a hung one. The reason the VM stopped is
+ * said once, whoever stopped it.
+ */
+async function readyForLima(sb: Sandbox): Promise<void> {
+	await refuseWhileAnotherViewHangs(sb);
+	await stopOnFailedView(sb);
+	await sayWhyStopped(sb);
+	await writeStopReason(sb.sandbox, undefined);
+}
+
+/** Says why the network helper stopped the VM, and whether it did. */
+async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
+	const reason = await readStopReason(sb.sandbox);
+	if (reason === undefined) return false;
+	console.error(reason);
+	return true;
+}
+
+/**
+ * Lima's network reconcile, which `limactl start`, `stop`, `delete`, `clone`
+ * and `edit` run, inspects every instance (Lima 2.2.0,
+ * `reconcile.Reconcile`), so a hung view blocks them for every sandbox. One
+ * whose helper runs is ended by it within the probe timeout; one left with no
+ * helper is named here, rather than waited on for good.
+ */
+async function refuseWhileAnotherViewHangs(sb: Sandbox): Promise<void> {
+	const others = (await store.all()).filter((meta) => meta.name !== sb.sandbox);
+	const hung = (
+		await Promise.all(
+			others.map(async (meta) =>
+				(await unwatchedViewFailure(meta.name))?.failure === "hung"
+					? [meta]
+					: [],
+			),
+		)
+	).flat();
+	if (hung.length === 0) return;
+	throw new Error(
+		hung
+			.map(
+				(meta) =>
+					`the masking view of ${meta.name} stopped responding with no helper to stop it, and Lima waits on it for every sandbox\n` +
+					`  stop it first: cd ${meta.cwd} && playpen stop`,
+			)
+			.join("\n"),
+	);
+}
+
+/**
+ * A view that exits or hangs while no helper watches leaves its mount at the
+ * mountpoint, and Lima's inspect stats every mount's location: the VM then
+ * does not read as running, and `limactl stop -f` reads no pids and kills
+ * nothing, though qemu may still run. So this goes by qemu's pid. The reason
+ * is left for `sayWhyStopped`, as the helper leaves it, and only while qemu
+ * runs. A live helper does all of this itself.
+ */
+async function stopOnFailedView(sb: Sandbox): Promise<void> {
+	const failed = await unwatchedViewFailure(sb.sandbox);
+	if (failed === undefined) return;
+	const running = await qemuRunning(sb.instance);
+	if (running)
+		await writeStopReason(sb.sandbox, VIEW_STOP_REASONS[failed.failure]);
+	await abandonView(failed.view, failed.failure);
+	if (running) await lima.stop(sb.instance, true);
+}
+
+/**
+ * A view still mounted with no live helper to watch it, if it has failed.
+ * Changes nothing, so `list` can say so too.
+ */
+export async function unwatchedViewFailure(
+	sandbox: string,
+): Promise<{ view: View; failure: ViewFailure } | undefined> {
+	if ((await liveHelper(sandbox)) !== null) return undefined;
+	const view = await mountedView(sandbox);
+	if (view === undefined) return undefined;
+	const failure = await viewFailure(view);
+	return failure === undefined ? undefined : { view, failure };
+}
+
+/**
+ * One probe, given as long as the helper gives one. A view whose connection
+ * is gone, or that does not answer in time, is hung while its process runs
+ * and has exited once it does not, whenever in the probe it died.
+ */
+async function viewFailure(view: View): Promise<ViewFailure | undefined> {
+	if (!(await view.alive())) return "exited";
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), VIEW_PROBE_TIMEOUT_MS);
+	});
+	const answered = view.probe().catch((err: unknown) => {
+		console.error(`warning: could not probe the masking view: ${err}`);
+		return true;
+	});
+	try {
+		if (await Promise.race([answered, timedOut])) return undefined;
+	} finally {
+		clearTimeout(timer);
+	}
+	return (await view.alive()) ? "hung" : "exited";
+}
+
+/**
+ * A running VM whose view is gone shares a dead mount, and qemu holds it, so
+ * no new view can reach the guest: the VM is stopped, and this start boots it
+ * fresh. A live helper does this itself; this is a view that went while no
+ * helper watched. A force stop, as the helper's is: the guest's share is gone
+ * already.
+ */
+async function stopWithoutView(
+	sb: Sandbox,
+	instance: lima.Instance,
+): Promise<lima.Instance> {
+	if (!lima.isRunning(instance) || !(await sharesView(sb))) return instance;
+	if ((await liveView(sb.sandbox)) !== undefined) return instance;
+	console.error(
+		`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
+	);
+	await lima.stop(sb.instance, true);
+	return { ...instance, status: "Stopped" };
+}
+
+/**
  * Masks failed, so the paths setup would write to are still the host's. Running
  * an install now would replace the host's contents with the guest's build of
  * them, which is the thing masking exists to prevent.
@@ -728,7 +932,10 @@ export async function attached<T>(
 	try {
 		return await fn(running);
 	} finally {
-		await release(sb, owner, stopAfter);
+		// The helper stopping the VM is what ended this session, and a graceful
+		// stop racing its force stop waits minutes for an exit Lima never logs.
+		const helperStopped = await sayWhyStopped(sb);
+		await release(sb, owner, stopAfter && !helperStopped);
 	}
 }
 
@@ -753,11 +960,13 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
+	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
+	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);

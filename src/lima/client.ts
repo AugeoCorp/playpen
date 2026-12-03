@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { limaHome } from "../config.ts";
-import { exists } from "../fs.ts";
-import { fencePaths } from "../network/fence.ts";
+import { exists, writeAtomic } from "../fs.ts";
+import { fencePaths, qemuPid } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
 import {
 	INSTANCE_PREFIX,
@@ -18,6 +18,7 @@ import {
 	feed,
 	mustSucceed,
 } from "../sh.ts";
+import { sleep } from "../time.ts";
 
 /** Subset of `limactl list --format json` we rely on. */
 export interface Instance {
@@ -48,30 +49,43 @@ function parseInstance(value: unknown): Instance | null {
 }
 
 /**
- * `limactl list --format json` emits one JSON object per line, not an array,
- * so this parses line-wise and skips anything unrecognizable rather than
- * failing the whole listing over one odd row. Throws when limactl itself fails.
+ * Every instance's name, from Lima's directory listing alone. `--quiet` lists
+ * them without inspecting any, and inspecting one stats each of its mounts'
+ * locations on the host, which a hung masking view blocks.
  */
-export async function list(): Promise<Instance[]> {
+export async function names(): Promise<string[]> {
 	const { stdout } = mustSucceed(
 		"limactl list",
-		await capture(LIMACTL, ["list", "--format", "json"]),
+		await capture(LIMACTL, ["list", "--quiet"]),
 	);
-	return stdout
-		.split("\n")
-		.filter((line) => line.trim() !== "")
-		.flatMap((line) => {
-			try {
-				const parsed = parseInstance(JSON.parse(line));
-				return parsed ? [parsed] : [];
-			} catch {
-				return [];
-			}
-		});
+	return stdout.split("\n").filter((line) => line.trim() !== "");
 }
 
+/**
+ * Inspects only the instance named, so another instance's hung masking view
+ * cannot block it. Lima exits non-zero for a name with no instance directory,
+ * so that is checked first; one whose directory has no lima.yaml it still
+ * reports, as Broken. Throws when limactl itself fails.
+ */
 export async function get(name: string): Promise<Instance | null> {
-	return (await list()).find((i) => i.name === name) ?? null;
+	if (!(await exists(join(limaHome(), name)))) return null;
+	const { stdout } = mustSucceed(
+		"limactl list",
+		await capture(LIMACTL, ["list", "--format", "json", name]),
+	);
+	return (
+		stdout
+			.split("\n")
+			.flatMap((line) => {
+				try {
+					const parsed = parseInstance(JSON.parse(line));
+					return parsed ? [parsed] : [];
+				} catch {
+					return [];
+				}
+			})
+			.find((instance) => instance.name === name) ?? null
+	);
 }
 
 /**
@@ -112,9 +126,23 @@ export async function clone(source: string, target: string): Promise<void> {
  * none to read.
  */
 export async function readConfig(name: string): Promise<string | undefined> {
-	return readFile(join(limaHome(), name, "lima.yaml"), "utf8").catch(
-		() => undefined,
-	);
+	return readFile(configPath(name), "utf8").catch(() => undefined);
+}
+
+/**
+ * The port Lima forwards to the guest's ssh, reassigned on every start, so
+ * read once the instance is up. From the `ssh.config` Lima (2.2.0) writes on
+ * each start rather than `limactl list`, which stats every mount's location
+ * and so fails on a dead masking view and blocks on a hung one.
+ */
+export async function sshPort(name: string): Promise<number> {
+	const path = join(limaHome(), name, "ssh.config");
+	const config = await readFile(path, "utf8");
+	const port = Number(/^\s*Port (\d+)$/m.exec(config)?.[1]);
+	if (!Number.isInteger(port) || port <= 0) {
+		throw new Error(`cannot read the ssh port of ${name}: no Port in ${path}`);
+	}
+	return port;
 }
 
 /** Takes effect when the instance next boots; Lima refuses a running one. */
@@ -124,6 +152,38 @@ export async function setMemory(name: string, gib: number): Promise<void> {
 		"limactl edit",
 		await capture(LIMACTL, ["edit", "--tty=false", `--memory=${gib}`, name]),
 	);
+}
+
+/**
+ * Replaces the one match of `pattern` in a stopped instance's lima.yaml, which
+ * Lima reads when it boots. `limactl edit` cannot express playpen's mounts: its
+ * mount flags put every directory at its own path in the guest, and `--set`
+ * would need the paths interpolated into a yq expression, since Lima's yq has
+ * env operations disabled. Replaced whole, so a reader holding the file never
+ * sees it half-written. `pattern` must be global, since `matchAll` throws on
+ * one that is not.
+ */
+export async function rewriteConfig(
+	name: string,
+	pattern: RegExp,
+	replacement: string,
+	what: string,
+): Promise<void> {
+	assertOurs("edit", name);
+	const path = configPath(name);
+	const yaml = await readFile(path, "utf8");
+	const found = [...yaml.matchAll(pattern)].length;
+	if (found !== 1) {
+		throw new Error(`${path} has ${found} ${what}, expected 1`);
+	}
+	await writeAtomic(
+		path,
+		yaml.replace(pattern, () => replacement),
+	);
+}
+
+function configPath(name: string): string {
+	return join(limaHome(), name, "lima.yaml");
 }
 
 /**
@@ -139,10 +199,37 @@ function assertOurs(operation: string, name: string): void {
 	}
 }
 
+/** How long a qemu gets to go after the SIGKILL a force stop sends it. */
+const KILL_WINDOW_MS = 10_000;
+
+/**
+ * A force stop is checked: `limactl stop -f` exits 0 having killed nothing
+ * when it cannot inspect the instance, such as one with a dead masking view
+ * still at a mount's location. So a qemu still running after it, by its pid
+ * file and /proc, is killed here and waited for.
+ */
 export async function stop(name: string, force = false): Promise<void> {
 	assertOurs("stop", name);
 	const args = force ? ["stop", "-f", name] : ["stop", name];
 	mustSucceed("limactl stop", await capture(LIMACTL, args));
+	if (force) await killQemu(name);
+}
+
+async function killQemu(name: string): Promise<void> {
+	const pid = await qemuPid(name);
+	if (pid === null) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+		throw err;
+	}
+	const deadline = Date.now() + KILL_WINDOW_MS;
+	while ((await qemuPid(name)) === pid) {
+		if (Date.now() > deadline)
+			throw new Error(`qemu (pid ${pid}) of ${name} survived SIGKILL`);
+		await sleep(100);
+	}
 }
 
 export async function remove(name: string): Promise<void> {
@@ -214,6 +301,10 @@ async function shellEnv(name: string): Promise<NodeJS.ProcessEnv> {
  * Run a script inside a guest, with its stdout captured as bytes so a tar can
  * travel this way. Here rather than at each call site so `limactl` and its
  * argument shape stay in this file.
+ *
+ * From `/`: without a workdir, Lima matches the host's cwd against every
+ * mount, resolving each location on the host, and may `cd` into a share; a
+ * hung masking view blocks either.
  */
 export async function runScript(
 	name: string,
@@ -231,7 +322,7 @@ export async function runScript(
 		: ["bash", "-c", script, ...params];
 	return captureBuffer(
 		LIMACTL,
-		["shell", name, ...shell],
+		["shell", "--workdir=/", name, ...shell],
 		{ env: await shellEnv(name) },
 		opts.input,
 	);
@@ -263,4 +354,8 @@ export async function shellInput(
 
 export function isRunning(instance: Instance | null): boolean {
 	return instance?.status === "Running";
+}
+
+export function isStopped(instance: Instance): boolean {
+	return instance.status === "Stopped";
 }

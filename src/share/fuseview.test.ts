@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+	access,
 	chmod,
 	mkdir,
 	mkdtemp,
@@ -10,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { isLive } from "../session/proc.ts";
 import type { View, ViewRecord } from "./view.ts";
 
@@ -25,20 +27,50 @@ mock.module("./build.ts", {
 	},
 });
 
-const { liveView, startView } = await import("./fuseview.ts");
+/**
+ * The fake mounts nothing, so it leaves a `mounted` file beside itself while
+ * it would hold the mount, as connection 42. fusectl is never mounted here.
+ */
+mock.module("./mountinfo.ts", {
+	// @ts-expect-error @types/node still types this as `namedExports`, which the
+	// runtime has deprecated. Delete this line once the types catch up.
+	exports: {
+		async mountAt(path: string) {
+			const marker = join(dirname(binary), "mounted");
+			const held = await access(marker).then(
+				() => true,
+				() => false,
+			);
+			return held && path.endsWith("/mount") ? { minor: 42 } : undefined;
+		},
+	},
+});
+
+const { liveView, mountedView, startView } = await import("./fuseview.ts");
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
 const SERVES = `#!/bin/sh
 echo "$@" > "$(dirname "$0")/args"
 echo mount >> "$(dirname "$0")/events"
-trap 'exit 0' TERM
+touch "$(dirname "$0")/mounted"
+trap 'rm "$(dirname "$0")/mounted"; exit 0' TERM
 echo ready
 while :; do sleep 0.05; done
 `;
 
-/** Says it is mounted, then ignores SIGTERM, as a hung view does. */
+/** Says it is mounted without mounting anything. */
+const LIES = `#!/bin/sh
+echo ready
+while :; do sleep 0.05; done
+`;
+
+/**
+ * Says it is mounted, then ignores SIGTERM, as a hung view does. Killed, it
+ * leaves its mount behind.
+ */
 const HANGS = `#!/bin/sh
+touch "$(dirname "$0")/mounted"
 trap '' TERM
 echo ready
 while :; do sleep 0.05; done
@@ -62,6 +94,41 @@ while :; do sleep 0.05; done
 
 const FAILS = `#!/bin/sh
 echo "fuseview: cannot mount" >&2
+exit 1
+`;
+
+/** `stat` on a view whose process died: its message only in the C locale. */
+const STAT_FINDS_CONNECTION_GONE = `#!/bin/sh
+if [ "$LC_ALL" = C ]; then
+  echo "stat: cannot read file system information for '$2': Transport endpoint is not connected" >&2
+else
+  echo "stat: Dateisysteminformationen für '$2' können nicht gelesen werden: Der Transportendpunkt ist nicht verbunden" >&2
+fi
+exit 1
+`;
+
+/** `stat` on a view whose connection was aborted through fusectl. */
+const STAT_FINDS_CONNECTION_ABORTED = `#!/bin/sh
+echo "stat: cannot read file system information for '$2': Software caused connection abort" >&2
+exit 1
+`;
+
+/** `stat` on a hung view: it never returns. */
+const STAT_HANGS = `#!/bin/sh
+echo $$ > "$(dirname "$0")/../stat.pid"
+exec sleep 60
+`;
+
+/** What keeps the event loop, and so this process, alive: children and their pipes. */
+function processesAndPipesHeld(): number {
+	return process
+		.getActiveResourcesInfo()
+		.filter((resource) => resource === "ProcessWrap" || resource === "PipeWrap")
+		.length;
+}
+
+const STAT_IS_REFUSED = `#!/bin/sh
+echo "stat: cannot read file system information for '$2': Permission denied" >&2
 exit 1
 `;
 
@@ -130,7 +197,37 @@ describe("fuseview", () => {
 				assert.deepEqual(running?.masked, [".env", "secrets"]);
 			});
 
-			it("first unmounts whatever a killed view left at the mountpoint, and mounts even though nothing was there", async () => {
+			it("records the view's FUSE connection, for aborting it", async () => {
+				assert.equal((await readViewRecord(SANDBOX))?.connection, 42);
+			});
+		});
+
+		describe("when fuseview says ready with nothing mounted", () => {
+			beforeEach(async () => {
+				await fake(LIES);
+			});
+
+			it("rejects, naming the empty mountpoint", async () => {
+				await assert.rejects(startView(SANDBOX, "/home/me/api", [".env"]), {
+					message: `fuseview said ready, but nothing is mounted at ${mountpoint()}`,
+				});
+			});
+
+			it("records no view", async () => {
+				await startView(SANDBOX, "/home/me/api", [".env"]).catch(() => {});
+				assert.equal(await liveView(SANDBOX), undefined);
+			});
+		});
+
+		describe("over a mount a killed view left behind", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await writeFile(join(root, "mounted"), "");
+			});
+
+			it("first unmounts it lazily, and mounts even when that unmount fails", async () => {
+				const view = await startView(SANDBOX, "/home/me/api", [".env"]);
+				await view.stop();
 				assert.deepEqual(await events(), [
 					`fusermount3 -u -z ${mountpoint()}`,
 					"mount",
@@ -220,6 +317,27 @@ describe("fuseview", () => {
 		});
 	});
 
+	describe("kill()", () => {
+		let view: View;
+
+		beforeEach(async () => {
+			await fake(SERVES);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+		});
+
+		describe("with the view stopped by SIGSTOP", () => {
+			beforeEach(async () => {
+				const record = await readViewRecord(SANDBOX);
+				process.kill(record?.pid ?? 0, "SIGSTOP");
+			});
+
+			it("ends the view's process", async () => {
+				await view.kill();
+				assert.equal(await view.alive(), false);
+			});
+		});
+	});
+
 	describe("stop() of a view that ignores SIGTERM", () => {
 		let view: View;
 		let record: ViewRecord | undefined;
@@ -259,6 +377,127 @@ describe("fuseview", () => {
 		});
 	});
 
+	describe("mountedView()", () => {
+		describe("without a view ever started", () => {
+			it("finds none", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a view that was stopped", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await (await startView(SANDBOX, "/home/me/api", [".env"])).stop();
+			});
+
+			it("finds none", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a record a dead view left, beside a new view's mount", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await mkdir(dirname(mountpoint()), { recursive: true });
+				await writeFile(join(root, "mounted"), "");
+				await writeViewRecord(SANDBOX, {
+					pid: process.pid,
+					start: "1",
+					boot: "an earlier boot",
+					masked: [".env"],
+					connection: 7,
+				});
+			});
+
+			it("finds none, since the mount holds another connection", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a view killed so that its mount is left behind", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await startView(SANDBOX, "/home/me/api", [".env"]);
+				const record = await readViewRecord(SANDBOX);
+				process.kill(record?.pid ?? 0, "SIGKILL");
+				await writeFile(join(root, "events"), "");
+			});
+
+			it("finds it, no longer running", async () => {
+				const view = await mountedView(SANDBOX);
+				assert.ok(view !== undefined, "no view was found");
+				assert.equal(await view.alive(), false);
+			});
+
+			it("finds one whose stop unmounts what it left, lazily", async () => {
+				await (await mountedView(SANDBOX))?.stop();
+				assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
+			});
+		});
+	});
+
+	describe("probe()", () => {
+		let view: View;
+
+		beforeEach(async () => {
+			await fake(SERVES);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+		});
+
+		afterEach(async () => {
+			await view.stop();
+		});
+
+		/** The pid the hanging `stat` wrote, once it runs. */
+		async function statStarted(): Promise<number> {
+			for (;;) {
+				const pid = await readFile(join(root, "stat.pid"), "utf8").catch(
+					() => "",
+				);
+				if (pid.endsWith("\n")) return Number(pid);
+				await setTimeout(10);
+			}
+		}
+
+		async function statSays(script: string): Promise<void> {
+			await writeFile(join(root, "bin", "stat"), script);
+			await chmod(join(root, "bin", "stat"), 0o755);
+		}
+
+		it("answers true for a view that answers its stat", async () => {
+			assert.equal(await view.probe(), true);
+		});
+
+		it("answers false for a view whose connection is gone, read in the C locale", async () => {
+			await statSays(STAT_FINDS_CONNECTION_GONE);
+			assert.equal(await view.probe(), false);
+		});
+
+		it("answers false for a view whose connection was aborted", async () => {
+			await statSays(STAT_FINDS_CONNECTION_ABORTED);
+			assert.equal(await view.probe(), false);
+		});
+
+		it("leaves nothing holding this process open while its stat hangs on the view", async () => {
+			await statSays(STAT_HANGS);
+			const before = processesAndPipesHeld();
+			// Settled by the kill below, which is not what this asks about.
+			const probing = view.probe().catch(() => {});
+			const pid = await statStarted();
+			try {
+				assert.equal(processesAndPipesHeld(), before);
+			} finally {
+				process.kill(pid, "SIGKILL");
+				await probing;
+			}
+		});
+
+		it("rejects with stat's complaint when the stat fails for any other reason", async () => {
+			await statSays(STAT_IS_REFUSED);
+			await assert.rejects(view.probe(), /Permission denied/);
+		});
+	});
+
 	describe("liveView()", () => {
 		describe("without a view ever started", () => {
 			it("finds none", async () => {
@@ -274,6 +513,7 @@ describe("fuseview", () => {
 					start: "1",
 					boot: "an earlier boot",
 					masked: [".env"],
+					connection: 42,
 				});
 			});
 

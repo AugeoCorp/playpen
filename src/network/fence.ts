@@ -5,6 +5,7 @@ import {
 	open,
 	readFile,
 	readlink,
+	realpath,
 	stat,
 	unlink,
 } from "node:fs/promises";
@@ -95,7 +96,8 @@ const portForward = z.object(
 );
 
 const helperRecord = ownerSchema.extend({
-	gatekeeperPort: z.number(),
+	/** Absent until the gatekeeper listens. */
+	gatekeeperPort: z.number().optional(),
 	/** False between the helper starting and the guest first answering. */
 	ready: z.boolean(),
 	/**
@@ -259,23 +261,29 @@ async function netNamespace(pid: number): Promise<string | null> {
 }
 
 /**
- * Whether a `/proc/<pid>/cmdline` (NUL-separated argv) belongs to qemu. The
- * pid file outlives the process it names, and the kernel recycles pids, so a
- * pid that now belongs to an unrelated process -- another program entirely,
- * or a qemu for a different instance after a reboot -- must not be trusted as
- * "our qemu is running".
+ * Whether a `/proc/<pid>/cmdline` (NUL-separated argv) is the qemu Lima started
+ * with `pidFile`. The pid file outlives the process it names, and the kernel
+ * recycles pids, so a pid that now belongs to another program, or to another
+ * instance's qemu, must not pass for this one. Lima (2.2.0,
+ * `pkg/driver/qemu/qemu.go`) gives every qemu `-pidfile` with the path of the
+ * instance's own pid file, its home's symlinks resolved.
  */
-export function looksLikeQemu(cmdline: string): boolean {
-	const argv0 = cmdline.split("\0")[0] ?? "";
-	return basename(argv0).startsWith("qemu-system");
+export function isQemuFor(cmdline: string, pidFile: string): boolean {
+	const argv = cmdline.split("\0");
+	return (
+		basename(argv[0] ?? "").startsWith("qemu-system") &&
+		argv.some((arg, at) => arg === "-pidfile" && argv[at + 1] === pidFile)
+	);
 }
 
 /** Lima's own file, and it outlives the process it names, so nothing here
- * trusts the number beyond asking /proc whether it is still qemu. */
-async function qemuPid(instance: string): Promise<number | null> {
+ * trusts the number beyond asking /proc whether it is still this qemu. */
+export async function qemuPid(instance: string): Promise<number | null> {
+	let pidFile: string;
 	let raw: string;
 	try {
-		raw = await readFile(join(limaHome(), instance, "qemu.pid"), "utf8");
+		pidFile = await realpath(join(limaHome(), instance, "qemu.pid"));
+		raw = await readFile(pidFile, "utf8");
 	} catch {
 		return null;
 	}
@@ -287,7 +295,16 @@ async function qemuPid(instance: string): Promise<number | null> {
 	} catch {
 		return null;
 	}
-	return looksLikeQemu(cmdline) ? pid : null;
+	return isQemuFor(cmdline, pidFile) ? pid : null;
+}
+
+/**
+ * Whether the instance's qemu runs, from Lima's pid file and /proc alone.
+ * `limactl list` stats every mount's location on the host, so a dead masking
+ * view reads there as a broken instance and a hung one blocks it.
+ */
+export async function qemuRunning(instance: string): Promise<boolean> {
+	return (await qemuPid(instance)) !== null;
 }
 
 export async function fenceStatus(
@@ -360,6 +377,9 @@ export interface BringUpOptions {
  */
 const APPLY_WINDOW_MS = 15_000;
 
+/** How long `bringUp` waits for the guest to answer, a first boot included. */
+const BRING_UP_TIMEOUT_MS = 10 * 60_000;
+
 /**
  * Start the sandbox VM inside its fence and return once the guest answers.
  *
@@ -377,10 +397,8 @@ export async function bringUp(opts: BringUpOptions): Promise<void> {
 	const changed = await writePolicy(sandbox, opts.policy);
 	const stamp = await policyStamp(sandbox);
 
-	const deadline = Date.now() + (opts.timeoutMs ?? 10 * 60_000);
-	let state = await fenceStatus(sandbox, instance);
-	if (state === "stopped")
-		state = await afterEarlierHelper(sandbox, instance, deadline);
+	const deadline = Date.now() + (opts.timeoutMs ?? BRING_UP_TIMEOUT_MS);
+	const state = await settledFenceStatus(sandbox, instance, deadline);
 	if (state === "sealed" || state === "sealed-no-egress") {
 		if (changed) {
 			await applied(sandbox, stamp);
@@ -413,6 +431,22 @@ export async function bringUp(opts: BringUpOptions): Promise<void> {
 		}
 		await sleep(250);
 	}
+}
+
+/**
+ * The fence's state once any earlier helper has settled. A VM that reads
+ * stopped may still be booting for a `playpen start` that was interrupted,
+ * from a lima.yaml Lima has already read, so `start` waits on this before it
+ * edits that file, as `bringUp` does before it spawns a helper.
+ */
+export async function settledFenceStatus(
+	sandbox: string,
+	instance: string,
+	deadline = Date.now() + BRING_UP_TIMEOUT_MS,
+): Promise<FenceState> {
+	const state = await fenceStatus(sandbox, instance);
+	if (state !== "stopped") return state;
+	return afterEarlierHelper(sandbox, instance, deadline);
 }
 
 /**

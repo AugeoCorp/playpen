@@ -11,6 +11,8 @@ import {
 	fuseviewPath,
 	releaseUnavailable,
 } from "../share/build.ts";
+import { FUSE_CONNECTIONS } from "../share/fuseview.ts";
+import { mountAt } from "../share/mountinfo.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -156,7 +158,12 @@ async function checkMasking(): Promise<Check[]> {
 			},
 		];
 	}
-	return [await checkFuseview(), await checkDevFuse(), await checkFusermount()];
+	return [
+		await checkFuseview(),
+		await checkDevFuse(),
+		await checkFusermount(),
+		await checkFusectl(),
+	];
 }
 
 /** The first Go that fetches the toolchain a `go.mod` names when its own is older. */
@@ -245,10 +252,25 @@ async function checkFusermount(): Promise<Check> {
 			};
 }
 
+/**
+ * Where a hung masking view's connection is aborted. Without it, killing the
+ * view is all that frees what waits on it.
+ */
+async function checkFusectl(): Promise<Check> {
+	const mounted = await mountAt(FUSE_CONNECTIONS).catch(() => undefined);
+	return mounted
+		? { status: "ok", label: "fusectl", detail: `at ${FUSE_CONNECTIONS}` }
+		: {
+				status: "warn",
+				label: "fusectl",
+				detail: `not mounted at ${FUSE_CONNECTIONS}, so a hung view can only be killed, not aborted (${FOR_MASKED})`,
+			};
+}
+
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
-		names = (await lima.list()).map((i) => i.name);
+		names = await lima.names();
 	} catch {
 		return {
 			status: "warn",
