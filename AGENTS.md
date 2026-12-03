@@ -159,11 +159,10 @@ guesses about future changes are not work on their own.
 
 Masked paths are not in the mount: the guest can only read or write a file whose
 current path is inside the project and not masked. Nothing past that rule gets
-guarded.
+guarded. A mask is not a privacy control; never call masked entries hidden.
 
 ## Do Not Relitigate
 
-- A mask is not a privacy control. Never call `masked` entries hidden.
 - Project config runs on the host only via `loadTrustedConfig` in
   `src/session/trust.ts`. It executes a snapshot of the approved import graph,
   never the project file. Approvals live outside the mount.
