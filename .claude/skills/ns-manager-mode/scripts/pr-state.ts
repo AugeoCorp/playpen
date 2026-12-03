@@ -4,8 +4,8 @@
 //
 // A PR carries one state label at a time. Setting a state swaps out whichever
 // other state label it has, then marks the PR draft or ready to match, except
-// `blocked`, which leaves it. The states are not a pipeline: a PR can move
-// between them in any order.
+// `blocked` and `on hold`, which leave it. The states are not a pipeline: a PR
+// can move between them in any order.
 //
 // `✅ approved` is The Operator's call, so this tool will remove it when the
 // state moves on but never add it.
@@ -42,7 +42,9 @@ const STATES = new Map<string, State>([
 	["working", { label: LABELS.working.name, draft: true }],
 	["self review", { label: LABELS.selfReview.name, draft: true }],
 	["needs decision", { label: LABELS.needsDecision.name, draft: true }],
+	["needs testing", { label: LABELS.needsTesting.name, draft: true }],
 	["blocked", { label: LABELS.blocked.name, draft: undefined }],
+	["on hold", { label: LABELS.onHold.name, draft: undefined }],
 	["review requested", { label: LABELS.reviewRequested.name, draft: false }],
 ]);
 
