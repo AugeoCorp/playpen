@@ -27,10 +27,12 @@ export interface View {
 	/** Whether the view's process still runs. */
 	alive(): Promise<boolean>;
 	/**
-	 * Resolves once the mounted view answers a stat, and never while it hangs.
-	 * The stat runs in a child process, so a hung one ties up nothing here.
+	 * Resolves true once the mounted view answers a stat, false once the stat
+	 * finds its connection gone, and never while it hangs. Rejects when the
+	 * stat fails any other way, which says nothing of the view. The stat runs
+	 * in a child process, so a hung one ties up nothing here.
 	 */
-	probe(): Promise<void>;
+	probe(): Promise<boolean>;
 	/**
 	 * Aborts the view's connection, so nothing blocked on it waits any longer,
 	 * then kills it, stopped or not.
@@ -67,27 +69,27 @@ export const VIEW_PROBE_TIMEOUT_MS = 15_000;
 
 export type ViewFailure = "exited" | "hung";
 
-/** Written before the stop, which can fail, so they say it was begun. */
+/**
+ * Written before the stop, which can fail, so they say it was begun; and only
+ * while qemu runs, so they are never said of a VM that was already down. The
+ * session whose shell the stop ends finds the reason there.
+ */
 export const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
 	exited: "playpen is stopping the VM: the masking view exited",
 	hung: "playpen is stopping the VM: the masking view stopped responding",
 };
 
 /**
- * Done once: a dead view's FUSE connection number goes to the next mount, so
- * aborting it again could cut off someone else's. The reason comes first, so
- * the session whose shell the stop ends finds it. The view goes before the VM:
- * a thread blocked on a hung view, qemu's included, stays unkillable until it
- * is gone, and its mount has to be off the mountpoint for the stop to work at
- * all, since `limactl stop -f` (Lima 2.2.0, `store.Inspect`) stats every
- * mount's location and, when that fails, kills nothing.
+ * The view goes before the VM: a thread blocked on a hung view, qemu's
+ * included, stays unkillable until it is gone, and `limactl stop -f` (Lima
+ * 2.2.0, `store.Inspect`) stats every mount's location and, when that fails,
+ * kills nothing. Safe to repeat after a throw partway: `kill` aborts only the
+ * connection still mounted here.
  */
 export async function abandonView(
-	sandbox: string,
 	view: View,
 	failure: ViewFailure,
 ): Promise<void> {
-	await writeStopReason(sandbox, VIEW_STOP_REASONS[failure]);
 	if (failure === "hung") await view.kill();
 	await view.stop();
 }

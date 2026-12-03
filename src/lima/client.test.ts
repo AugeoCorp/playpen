@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	realpath,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { runScript, sshPort, sshThroughControl } from "./client.ts";
+import {
+	get,
+	names,
+	runScript,
+	sshPort,
+	sshThroughControl,
+	stop,
+} from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -107,4 +124,91 @@ test("an ssh.config with no port is refused, naming the file, rather than read a
 		sshPort(instance),
 		/no Port in .*playpen-api-ab12\/ssh\.config/,
 	);
+});
+
+/**
+ * A scratch Lima home holding `instance`'s directory, and a `limactl` on PATH
+ * that runs `script` and logs its arguments to `limactl.log` beside it.
+ */
+async function fakeLima(
+	t: TestContext,
+	instance: string,
+	script: string,
+): Promise<{ home: string; log: string }> {
+	const root = await mkdtemp(join(tmpdir(), "playpen-fake-lima-"));
+	const saved = { home: process.env.LIMA_HOME, path: process.env.PATH };
+	t.after(async () => {
+		process.env.LIMA_HOME = saved.home;
+		process.env.PATH = saved.path;
+		await rm(root, { recursive: true, force: true });
+	});
+	const home = join(root, "lima");
+	await mkdir(join(home, instance), { recursive: true });
+	const log = join(root, "limactl.log");
+	await writeFile(
+		join(root, "limactl"),
+		`#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${script}`,
+	);
+	await chmod(join(root, "limactl"), 0o755);
+	process.env.LIMA_HOME = home;
+	process.env.PATH = `${root}:${saved.path}`;
+	return { home, log };
+}
+
+test("an instance is inspected by name alone, so another instance's mounts are never statted", async (t) => {
+	const { log } = await fakeLima(
+		t,
+		"playpen-api-ab12",
+		`echo '{"name":"playpen-api-ab12","status":"Running"}'`,
+	);
+	const instance = await get("playpen-api-ab12");
+	assert.equal(instance?.status, "Running");
+	assert.equal(
+		await readFile(log, "utf8"),
+		"list --format json playpen-api-ab12\n",
+	);
+});
+
+test("an instance with no directory is none, without asking Lima, which fails on an unknown name", async (t) => {
+	const { log } = await fakeLima(t, "playpen-api-ab12", "exit 1");
+	assert.equal(await get("playpen-web-cd34"), null);
+	await assert.rejects(readFile(log, "utf8"), { code: "ENOENT" });
+});
+
+test("instance names are listed without inspecting any instance", async (t) => {
+	const { log } = await fakeLima(
+		t,
+		"playpen-api-ab12",
+		"printf 'playpen-api-ab12\\nplaypen-web-cd34\\n'",
+	);
+	assert.deepEqual(await names(), ["playpen-api-ab12", "playpen-web-cd34"]);
+	assert.equal(await readFile(log, "utf8"), "list --quiet\n");
+});
+
+/** A process that reads, in /proc, as the qemu Lima started for `instance`. */
+async function qemuOf(
+	t: TestContext,
+	home: string,
+	instance: string,
+): Promise<ReturnType<typeof spawn>> {
+	const pidFile = join(await realpath(home), instance, "qemu.pid");
+	const qemu = spawn(
+		process.execPath,
+		["-e", "setInterval(() => {}, 60_000)", "--", "-pidfile", pidFile],
+		{ argv0: "qemu-system-x86_64", stdio: "ignore" },
+	);
+	t.after(() => qemu.kill("SIGKILL"));
+	await once(qemu, "spawn");
+	await writeFile(pidFile, `${qemu.pid}\n`);
+	return qemu;
+}
+
+test("a force stop that leaves qemu running, as Lima's does when it cannot inspect the instance, kills it", {
+	timeout: 15_000,
+}, async (t) => {
+	const { home } = await fakeLima(t, "playpen-api-ab12", "exit 0");
+	const qemu = await qemuOf(t, home, "playpen-api-ab12");
+	const exited = once(qemu, "exit");
+	await stop("playpen-api-ab12", true);
+	assert.deepEqual(await exited, [null, "SIGKILL"]);
 });

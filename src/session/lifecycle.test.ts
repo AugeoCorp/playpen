@@ -19,7 +19,7 @@ import { baseImage } from "../image/base.ts";
 import { imageHash } from "../image/render.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
 import { VIEW_PROBE_TIMEOUT_MS } from "../share/view.ts";
-import { baseInstanceName } from "./identity.ts";
+import { baseInstanceName, isBaseInstance } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
 
 /** Every call the sandbox makes into the guest, in order. */
@@ -64,8 +64,23 @@ let viewUnpreparable: string | undefined;
 let helperRunning = true;
 /** Whether the VM's qemu process runs, whatever Lima can say about it. */
 let qemuUp = false;
-/** How the view a dead helper left mounted fares, if one is left. */
-let leftView: "answers" | "exited" | "hung" | undefined;
+/**
+ * How the view a dead helper left mounted fares, if one is left: one that is
+ * `disconnected` still runs, but its stat finds the connection gone; one that
+ * `dies while probed` is running when the probe starts.
+ */
+let leftView:
+	| "answers"
+	| "exited"
+	| "hung"
+	| "disconnected"
+	| "dies while probed"
+	| undefined;
+/** Whether the view that dies while probed has died yet. */
+let leftViewDied = false;
+/** Another sandbox, whose helper is dead and whose view was left hung. */
+const OTHER = "other-0123abcd";
+let otherViewHung = false;
 /**
  * Whether that view's mount is still at the mountpoint. Lima's inspect stats
  * every mount's location, so while a dead one is there Lima cannot read the VM.
@@ -95,22 +110,32 @@ mock.module("../share/platform.ts", {
 			if (viewUnpreparable !== undefined) throw new Error(viewUnpreparable);
 			viewBuilt = fenced ? "after the fence" : "before the fence";
 		},
-		mountedView: async () =>
-			leftView === undefined
-				? undefined
-				: {
-						alive: async () => leftView !== "exited",
-						// Never answers while hung.
-						probe: () =>
-							leftView === "hung" ? new Promise(() => {}) : Promise.resolve(),
-						kill: async () => {
-							calls.push("abort and kill the view");
+		mountedView: async (sandbox: string) =>
+			sandbox === OTHER
+				? otherViewHung
+					? {
+							alive: async () => true,
+							probe: () => new Promise(() => {}),
+						}
+					: undefined
+				: leftView === undefined
+					? undefined
+					: {
+							alive: async () => leftView !== "exited" && !leftViewDied,
+							// Never answers while hung.
+							probe: async () => {
+								if (leftView === "hung") return new Promise(() => {});
+								if (leftView === "dies while probed") leftViewDied = true;
+								return leftView === "answers";
+							},
+							kill: async () => {
+								calls.push("abort and kill the view");
+							},
+							stop: async () => {
+								calls.push("unmount the view");
+								deadMount = false;
+							},
 						},
-						stop: async () => {
-							calls.push("unmount the view");
-							deadMount = false;
-						},
-					},
 		liveView: async () =>
 			viewMasks === undefined
 				? undefined
@@ -130,8 +155,8 @@ mock.module("../network/fence.ts", {
 	exports: {
 		fenceStatus: async () => (exists ? fenceState : "stopped"),
 		qemuRunning: async () => qemuUp,
-		liveHelper: async () =>
-			helperRunning
+		liveHelper: async (sandbox: string) =>
+			helperRunning && sandbox !== OTHER
 				? {
 						pid: 1,
 						start: "1",
@@ -164,10 +189,10 @@ mock.module("../lima/client.ts", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		isRunning: (i: { status: string } | null) => i?.status === "Running",
-		list: async () => [
-			{ name: baseInstanceName(imageHash(baseImage), "2026-09-16") },
-		],
+		names: async () => [baseInstanceName(imageHash(baseImage), "2026-09-16")],
 		async get(name: string) {
+			// The base is baked and stopped for good.
+			if (isBaseInstance(name)) return null;
 			if (deadMount)
 				throw new Error("limactl list: transport endpoint is not connected");
 			if (!exists) return null;
@@ -277,6 +302,8 @@ async function sandboxFor(
 	helperRunning = true;
 	qemuUp = false;
 	leftView = undefined;
+	leftViewDied = false;
+	otherViewHung = false;
 	deadMount = false;
 	t.after(async () => {
 		process.env.XDG_DATA_HOME = before.xdg;
@@ -1033,12 +1060,33 @@ test("a running sandbox whose masking view is gone says why it restarts", async 
 	);
 });
 
-/** The helper was killed, then its view either kept serving, or exited or hung and left a dead mount. */
-function helperKilledLeaving(view: "answers" | "exited" | "hung"): void {
+/** The helper was killed, then its view either kept serving, or failed and left a dead mount. */
+function helperKilledLeaving(view: NonNullable<typeof leftView>): void {
 	helperRunning = false;
 	leftView = view;
 	deadMount = view !== "answers";
 	calls.length = 0;
+}
+
+/**
+ * Runs `step` with every view probe's timeout run out as soon as one waits on
+ * it, however much file I/O comes first.
+ */
+async function withProbeTimedOut<T>(
+	t: TestContext,
+	step: () => Promise<T>,
+): Promise<T> {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	let settled = false;
+	const result = step().finally(() => {
+		settled = true;
+	});
+	result.catch(() => {});
+	while (!settled) {
+		await setImmediate();
+		t.mock.timers.tick(VIEW_PROBE_TIMEOUT_MS);
+	}
+	return result;
 }
 
 test("a start whose masking view exited while no helper ran unmounts it before asking Lima, then force stops the VM and boots it fresh", async (t) => {
@@ -1075,11 +1123,7 @@ test("a start whose masking view hung while no helper ran aborts and kills it be
 	helperKilledLeaving("hung");
 	qemuUp = true;
 	const said = t.mock.method(console, "error", () => {});
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const started = run();
-	await setImmediate();
-	t.mock.timers.tick(VIEW_PROBE_TIMEOUT_MS);
-	await started;
+	await withProbeTimedOut(t, run);
 	assert.deepEqual(calls.slice(0, 3), [
 		"abort and kill the view",
 		"unmount the view",
@@ -1104,6 +1148,117 @@ test("a start whose masking view exited after its VM stopped unmounts it and sto
 	await run();
 	assert.equal(calls[0], "unmount the view");
 	assert.ok(!calls.includes("force stop"), calls.join(", "));
+});
+
+test("a start whose masking view exited after its VM stopped says nothing of stopping the VM", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	helperKilledLeaving("exited");
+	qemuUp = false;
+	status = "Stopped";
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		!lines.some((line) => line.startsWith("playpen is stopping the VM")),
+		lines.join("\n"),
+	);
+});
+
+test("a start whose masking view still runs but lost its connection, while no helper ran, kills it as hung before force stopping the VM", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	helperKilledLeaving("disconnected");
+	qemuUp = true;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(calls.slice(0, 3), [
+		"abort and kill the view",
+		"unmount the view",
+		"force stop",
+	]);
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"playpen is stopping the VM: the masking view stopped responding",
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a start whose masking view dies while it is probed, while no helper ran, takes it as exited", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	helperKilledLeaving("dies while probed");
+	qemuUp = true;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(calls.slice(0, 2), ["unmount the view", "force stop"]);
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes("playpen is stopping the VM: the masking view exited"),
+		lines.join("\n"),
+	);
+});
+
+test("stopping a sandbox whose masking view exited while no helper ran unmounts it before asking Lima, then force stops its qemu", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	helperKilledLeaving("exited");
+	qemuUp = true;
+	t.mock.method(console, "error", () => {});
+	const { stop } = await import("./lifecycle.ts");
+	await stop(sb);
+	assert.deepEqual(calls, ["unmount the view", "force stop"]);
+});
+
+test("removing a sandbox whose masking view exited while no helper ran force stops its qemu before deleting it", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	helperKilledLeaving("exited");
+	qemuUp = true;
+	t.mock.method(console, "error", () => {});
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	assert.deepEqual(calls, ["unmount the view", "force stop", "delete the VM"]);
+});
+
+/** Another sandbox, known to the store, whose view hung after its helper was killed. */
+async function anotherSandboxHangs(): Promise<void> {
+	const { save } = await import("./store.ts");
+	await save({
+		name: OTHER,
+		cwd: "/home/me/other",
+		created: "2026-09-16T00:00:00.000Z",
+		lastUsed: "2026-09-16T00:00:00.000Z",
+		imageHash: "h",
+	});
+	otherViewHung = true;
+	calls.length = 0;
+}
+
+const OTHER_HANGS =
+	"the masking view of other-0123abcd stopped responding with no helper to stop it, and Lima waits on it for every sandbox\n" +
+	"  stop it first: cd /home/me/other && playpen stop";
+
+test("a start refuses while another sandbox's view hangs with no helper, naming it, rather than wait on Lima for good", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	await anotherSandboxHangs();
+	await assert.rejects(withProbeTimedOut(t, run), { message: OTHER_HANGS });
+	assert.deepEqual(calls, []);
+});
+
+test("a stop refuses while another sandbox's view hangs with no helper, naming it, rather than wait on Lima for good", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await anotherSandboxHangs();
+	const { stop } = await import("./lifecycle.ts");
+	await assert.rejects(
+		withProbeTimedOut(t, () => stop(sb)),
+		{ message: OTHER_HANGS },
+	);
+	assert.deepEqual(calls, []);
 });
 
 test("a start leaves alone a masking view that still answers, though no helper runs", async (t) => {

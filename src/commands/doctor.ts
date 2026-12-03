@@ -241,7 +241,7 @@ async function checkFusectl(): Promise<Check> {
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
-		names = (await lima.list()).map((i) => i.name);
+		names = await lima.names();
 	} catch {
 		return {
 			status: "warn",

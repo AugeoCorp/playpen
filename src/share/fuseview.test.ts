@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { isLive } from "../session/proc.ts";
 import type { View, ViewRecord } from "./view.ts";
 
@@ -93,6 +94,41 @@ while :; do sleep 0.05; done
 
 const FAILS = `#!/bin/sh
 echo "fuseview: cannot mount" >&2
+exit 1
+`;
+
+/** `stat` on a view whose process died: its message only in the C locale. */
+const STAT_FINDS_CONNECTION_GONE = `#!/bin/sh
+if [ "$LC_ALL" = C ]; then
+  echo "stat: cannot read file system information for '$2': Transport endpoint is not connected" >&2
+else
+  echo "stat: Dateisysteminformationen für '$2' können nicht gelesen werden: Der Transportendpunkt ist nicht verbunden" >&2
+fi
+exit 1
+`;
+
+/** `stat` on a view whose connection was aborted through fusectl. */
+const STAT_FINDS_CONNECTION_ABORTED = `#!/bin/sh
+echo "stat: cannot read file system information for '$2': Software caused connection abort" >&2
+exit 1
+`;
+
+/** `stat` on a hung view: it never returns. */
+const STAT_HANGS = `#!/bin/sh
+echo $$ > "$(dirname "$0")/../stat.pid"
+exec sleep 60
+`;
+
+/** What keeps the event loop, and so this process, alive: children and their pipes. */
+function processesAndPipesHeld(): number {
+	return process
+		.getActiveResourcesInfo()
+		.filter((resource) => resource === "ProcessWrap" || resource === "PipeWrap")
+		.length;
+}
+
+const STAT_IS_REFUSED = `#!/bin/sh
+echo "stat: cannot read file system information for '$2': Permission denied" >&2
 exit 1
 `;
 
@@ -359,6 +395,25 @@ describe("fuseview", () => {
 			});
 		});
 
+		describe("with a record a dead view left, beside a new view's mount", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await mkdir(dirname(mountpoint()), { recursive: true });
+				await writeFile(join(root, "mounted"), "");
+				await writeViewRecord(SANDBOX, {
+					pid: process.pid,
+					start: "1",
+					boot: "an earlier boot",
+					masked: [".env"],
+					connection: 7,
+				});
+			});
+
+			it("finds none, since the mount holds another connection", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
 		describe("with a view killed so that its mount is left behind", () => {
 			beforeEach(async () => {
 				await fake(SERVES);
@@ -378,6 +433,68 @@ describe("fuseview", () => {
 				await (await mountedView(SANDBOX))?.stop();
 				assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
 			});
+		});
+	});
+
+	describe("probe()", () => {
+		let view: View;
+
+		beforeEach(async () => {
+			await fake(SERVES);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+		});
+
+		afterEach(async () => {
+			await view.stop();
+		});
+
+		/** The pid the hanging `stat` wrote, once it runs. */
+		async function statStarted(): Promise<number> {
+			for (;;) {
+				const pid = await readFile(join(root, "stat.pid"), "utf8").catch(
+					() => "",
+				);
+				if (pid.endsWith("\n")) return Number(pid);
+				await setTimeout(10);
+			}
+		}
+
+		async function statSays(script: string): Promise<void> {
+			await writeFile(join(root, "bin", "stat"), script);
+			await chmod(join(root, "bin", "stat"), 0o755);
+		}
+
+		it("answers true for a view that answers its stat", async () => {
+			assert.equal(await view.probe(), true);
+		});
+
+		it("answers false for a view whose connection is gone, read in the C locale", async () => {
+			await statSays(STAT_FINDS_CONNECTION_GONE);
+			assert.equal(await view.probe(), false);
+		});
+
+		it("answers false for a view whose connection was aborted", async () => {
+			await statSays(STAT_FINDS_CONNECTION_ABORTED);
+			assert.equal(await view.probe(), false);
+		});
+
+		it("leaves nothing holding this process open while its stat hangs on the view", async () => {
+			await statSays(STAT_HANGS);
+			const before = processesAndPipesHeld();
+			// Settled by the kill below, which is not what this asks about.
+			const probing = view.probe().catch(() => {});
+			const pid = await statStarted();
+			try {
+				assert.equal(processesAndPipesHeld(), before);
+			} finally {
+				process.kill(pid, "SIGKILL");
+				await probing;
+			}
+		});
+
+		it("rejects with stat's complaint when the stat fails for any other reason", async () => {
+			await statSays(STAT_IS_REFUSED);
+			await assert.rejects(view.probe(), /Permission denied/);
 		});
 	});
 

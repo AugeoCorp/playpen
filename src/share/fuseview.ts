@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
@@ -34,9 +35,9 @@ const MOUNT_WINDOW_MS = 30_000;
 
 /**
  * The first build can take minutes. Done by `playpen start` rather than the
- * helper, which is detached and records itself only once its view serves: a
- * start interrupted mid-build would leave a helper no later start could see,
- * and a second one would take its view away as the VM boots.
+ * helper: a second start waits on an earlier helper whose VM reads stopped
+ * for only `STOPPED_WINDOW_MS` (fence.ts), and a failed build is said in the
+ * terminal rather than only in helper.log.
  */
 export async function prepareView(): Promise<void> {
 	await buildFuseview();
@@ -79,11 +80,15 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 	return viewOf(sandbox, record);
 }
 
-/** Read from mountinfo, which a dead or hung mount does not block. */
+/**
+ * Read from mountinfo, which a dead or hung mount does not block. The mount
+ * must be the recorded view's own connection: a record its dead view left is
+ * not paired with a new view mounted since, which has yet to record itself.
+ */
 export async function mountedView(sandbox: string): Promise<View | undefined> {
 	const record = await readViewRecord(sandbox);
 	if (record === undefined) return undefined;
-	if ((await mountAt(viewPaths(sandbox).mount)) === undefined) return undefined;
+	if (!(await holdsMount(sandbox, record))) return undefined;
 	return viewOf(sandbox, record);
 }
 
@@ -126,35 +131,91 @@ function mounted(child: ChildProcess): Promise<void> {
 	});
 }
 
+async function holdsMount(
+	sandbox: string,
+	record: ViewRecord,
+): Promise<boolean> {
+	return (await mountAt(viewPaths(sandbox).mount))?.minor === record.connection;
+}
+
 function viewOf(sandbox: string, record: ViewRecord): View {
 	return {
 		path: viewPaths(sandbox).mount,
 		masked: record.masked,
 		alive: () => isLive(record),
-		probe: async () => {
-			await capture("stat", ["--file-system", viewPaths(sandbox).mount]);
-		},
-		kill: () => kill(record),
+		probe: () => probe(viewPaths(sandbox).mount),
+		kill: () => kill(sandbox, record),
 		stop: () => stop(sandbox, record),
 	};
+}
+
+/**
+ * What `stat` says, in the C locale, when the kernel finds a FUSE connection
+ * gone: its view died (ENOTCONN), or it was aborted (ECONNABORTED). Any other
+ * failure is not the view's answer, and a slow view gives none.
+ */
+const CONNECTION_GONE = [
+	"Transport endpoint is not connected",
+	"Software caused connection abort",
+];
+
+/**
+ * Unreferenced, so a stat that never returns from a hung view does not hold
+ * this process open once it is otherwise done.
+ */
+function probe(mountpoint: string): Promise<boolean> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("stat", ["--file-system", mountpoint], {
+			env: { ...process.env, LC_ALL: "C" },
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		child.unref();
+		const stderr = child.stderr;
+		if (stderr === null) {
+			reject(new Error("stat: no stderr pipe was created"));
+			return;
+		}
+		(stderr as Socket).unref();
+		let said = "";
+		stderr.setEncoding("utf8");
+		stderr.on("data", (chunk: string) => {
+			said += chunk;
+		});
+		child.on("error", reject);
+		child.on("close", (code) => {
+			if (code === 0) resolve(true);
+			else if (CONNECTION_GONE.some((text) => said.includes(text)))
+				resolve(false);
+			else reject(new Error(said.trim() || `stat exited ${code}`));
+		});
+	});
+}
+
+/**
+ * The connection is aborted only while this view's mount still holds it: once
+ * it is unmounted its number goes to the next mount, so aborting it again
+ * could cut off someone else's.
+ */
+async function kill(sandbox: string, record: ViewRecord): Promise<void> {
+	if (await holdsMount(sandbox, record)) await abort(record);
+	await signalled(record, "SIGKILL");
 }
 
 /**
  * fusectl is not always mounted; without it the kill alone has to free what
  * waits on the view.
  */
-async function kill(record: ViewRecord): Promise<void> {
+async function abort(record: ViewRecord): Promise<void> {
 	if ((await mountAt(FUSE_CONNECTIONS)) === undefined) {
 		console.error(
 			`${FUSE_CONNECTIONS} is not mounted, so the view is killed without aborting its connection`,
 		);
-	} else {
-		const abort = join(FUSE_CONNECTIONS, String(record.connection), "abort");
-		await writeFile(abort, "1").catch((err: unknown) =>
-			console.error(`cannot abort the view's connection: ${err}`),
-		);
+		return;
 	}
-	await signalled(record, "SIGKILL");
+	const file = join(FUSE_CONNECTIONS, String(record.connection), "abort");
+	await writeFile(file, "1").catch((err: unknown) =>
+		console.error(`cannot abort the view's connection: ${err}`),
+	);
 }
 
 /** SIGTERM unmounts the view. One that has not gone in time is killed. */

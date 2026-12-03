@@ -171,40 +171,67 @@ sandbox. A fresh boot first stops any view a killed helper left behind, and
 lazily unmounts what a dead one left at the mountpoint. With no view asked for,
 a clone that shares the mountpoint anyway is refused rather than shown an empty
 directory. `fuseview`'s own messages land in helper.log. `start` builds it, in
-the foreground, before it spawns the helper: the helper records itself only once
-its view serves, so one left building by an interrupted start would be invisible
-to the next, which would take its view away mid-boot.
+the foreground, before it spawns the helper, which a second `start` would wait
+on for only seconds. The helper writes its record, not ready, before it mounts
+the view: a second `start` that finds the VM stopped meanwhile waits for it, as
+for any helper still booting, rather than starting another beside it that would
+take its view away mid-boot.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
 otherwise a dead helper, or a live one, leaves the VM up. Every few seconds
 while the VM runs, on a timer of its own from the moment the view is mounted or
 adopted, it checks that `fuseview` runs and that the mount answers
-`stat --file-system`, run as a child process so a hung mount ties up nothing in
-the helper, one probe at a time. A view that exited, or whose probe has run 15 s
-by the monotonic clock, ends the VM. Nothing a pass awaits touches the view, so
-a hang is caught within the timeout and one poll of its probe starting. The
-reason lands in `share/<sandbox>/stopped` first, so the session whose shell ends
-with the VM prints it, skips its own graceful stop, and the next `start` prints
-it again and clears it. Then a hung view has its FUSE connection aborted through
+`stat --file-system`, run as an unreferenced child process so a hung mount ties
+up nothing in the helper and holds no command open, one probe at a time. A view
+that exited, whose probe has run 15 s by the monotonic clock, or whose probe
+found its connection gone (`stat` failing, in the C locale, with ENOTCONN or
+ECONNABORTED; any other failure says nothing of the view and is only logged),
+ends the VM. Nothing a pass awaits touches the view, so a hang is caught within
+the timeout and one poll of its probe starting. The reason lands in
+`share/<sandbox>/stopped` first, so the session whose shell ends with the VM
+prints it, skips its own graceful stop, and the next `start` prints it again and
+clears it. Then a hung view has its FUSE connection aborted through
 `/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted; `doctor`
-warns when it is not) and is killed, once, since the kernel hands a dead
-connection's number to the next mount. A thread blocked on it, qemu's included,
-cannot die until it goes. Either way the dead mount is then lazily unmounted:
+warns when it is not) and is killed. The abort is written only while the view's
+own mount still holds that minor, since the kernel hands a released connection's
+number to the next mount. A thread blocked on it, qemu's included, cannot die
+until it goes. Either way the dead mount is then lazily unmounted:
 `limactl stop -f` inspects the instance first, which stats every mount's
 location, and on a dead one reads no pids and kills nothing. Then a force stop
-through `lima.stop`, tried again each pass until it works. The helper's own
-guest commands run with `--workdir /`: without one, Lima resolves each mount's
-location on the host to pick the guest's directory, and a hung view would block
-them. A view that exits or hangs while no helper watches -- the helper was
-killed first -- leaves its dead mount for Lima to fail on: the VM no longer
-reads as running, and `limactl stop -f` kills nothing while qemu runs on. So
-`start`, finding no live helper, checks a view still mounted before it asks Lima
-anything: one whose process is gone, or that has not answered a stat in 15 s, is
-handled as the helper handles it -- the reason, the abort and kill of a hung
-one, the lazy unmount -- and then the VM is force stopped if its `qemu.pid` is
-still qemu. A `start` that finds the VM running with its view gone and
-unmounted, which can only happen while no helper watched, stops the VM and boots
-it fresh, since qemu holds the dead mount and no new view would reach the guest.
+through `lima.stop`, which checks its own work: a qemu that `qemu.pid` and /proc
+still show running afterwards is SIGKILLed by that pid and waited for. A kill,
+unmount or stop that throws is tried again each pass until it works. The
+helper's own guest commands run with `--workdir /`: without one, Lima resolves
+each mount's location on the host to pick the guest's directory, and a hung view
+would block them.
+
+A view that exits or hangs while no helper watches -- the helper was killed
+first -- leaves its dead mount for Lima to fail on: the VM no longer reads as
+running, and `limactl stop -f` kills nothing while qemu runs on. So `start`,
+`stop` and `remove`, finding no live helper, check a view still mounted before
+they ask Lima anything: one whose process is gone, that has not answered a stat
+in 15 s, or whose connection is gone, is handled as the helper handles it: the
+reason, the abort and kill of one still running, the lazy unmount, the checked
+force stop. The reason and the stop come only while `qemu.pid` is still this
+instance's qemu; a VM that was already down is told of no stop. A `start` that
+finds the VM running with its view gone and unmounted, which can only happen
+while no helper watched, stops the VM and boots it fresh, since qemu holds the
+dead mount and no new view would reach the guest.
+
+**One sandbox's hung view must not stall another's commands.** Inspecting an
+instance stats its mounts' locations, so playpen asks Lima about one instance at
+a time, by name (`lima.get`), and lists names with `limactl list --quiet`, which
+inspects none; `list` reports a view that failed with no helper watching as
+`view hung` or `view exited` without asking Lima at all. Lima's own network
+reconcile, which `limactl start`, `stop`, `delete`, `clone` and `edit` all run,
+still inspects every instance. A hung view whose helper runs is ended within the
+probe timeout, which bounds that wait. One with no helper would block them for
+good, so `start`, `stop` and `remove` first probe every other sandbox's view
+that has no helper, and refuse, naming the stuck sandbox and the `playpen stop`
+that clears it. What is left: a view that hangs after that check, or a hung
+mount of a Lima instance playpen did not make, can still hold up a `limactl`
+call until it is dealt with; and a helper's own force stop, which kills qemu
+before the reconcile, can be left waiting in it, with its VM already gone.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
@@ -257,11 +284,12 @@ the sandbox as `no egress` for as long as it stays that way.
 stopping never has to know about the namespace. The helper notices the VM is no
 longer running on its own and exits, tearing the fence down behind it. It polls
 every few seconds, reading Lima's `qemu.pid` and asking /proc whether that is
-still qemu, as `fenceStatus` does, rather than `limactl list`, which stats every
-mount's location on the host: a dead masking view would read there as a stopped
-VM, and a hung one would block the poll. The inside half reads the guest's ssh
-port for `control.sock` from the `ssh.config` Lima writes on each start, for the
-same reason. Teardown is then: gatekeeper closed, both sockets removed, its own
+still this instance's qemu (Lima passes it `-pidfile` with that file's path), as
+`fenceStatus` does, rather than `limactl list`, which stats every mount's
+location on the host: a dead masking view would read there as a stopped VM, and
+a hung one would block the poll. The inside half reads the guest's ssh port for
+`control.sock` from the `ssh.config` Lima writes on each start, for the same
+reason. Teardown is then: gatekeeper closed, both sockets removed, its own
 record file deleted, and `killFenceLeftovers` (`src/network/fence.ts`)
 `pkill -9 -f`s anything still matching the sandbox's `egress.sock` path, its
 `control.sock` path, or `__net-inside <sandbox> ` -- so nothing from this fence

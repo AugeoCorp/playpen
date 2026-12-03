@@ -29,6 +29,7 @@ import {
 	readStopReason,
 	sharesViewAsProject,
 	VIEW_PROBE_TIMEOUT_MS,
+	VIEW_STOP_REASONS,
 	type View,
 	type ViewFailure,
 	viewPaths,
@@ -582,9 +583,7 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
-	await stopOnFailedView(sb);
-	await sayWhyStopped(sb);
-	await writeStopReason(sb.sandbox, undefined);
+	await readyForLima(sb);
 	const found = await lima.get(sb.instance);
 	const template = found ? await renderTemplate(sb) : undefined;
 	// Read again: loading the config can wait on its trust prompt for as long as
@@ -695,6 +694,19 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	return { created: true, setupOk, setup: current.setup };
 }
 
+/**
+ * Before anything asks Lima about the sandbox, in `start`, `stop` and
+ * `remove`: Lima cannot inspect an instance whose dead view is still at a
+ * mount's location, and blocks on a hung one. The reason the VM stopped is
+ * said once, whoever stopped it.
+ */
+async function readyForLima(sb: Sandbox): Promise<void> {
+	await refuseWhileAnotherViewHangs(sb);
+	await stopOnFailedView(sb);
+	await sayWhyStopped(sb);
+	await writeStopReason(sb.sandbox, undefined);
+}
+
 /** Says why the network helper stopped the VM, and whether it did. */
 async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 	const reason = await readStopReason(sb.sandbox);
@@ -704,35 +716,88 @@ async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 }
 
 /**
+ * Lima's network reconcile, which `limactl start`, `stop`, `delete`, `clone`
+ * and `edit` run, inspects every instance (Lima 2.2.0,
+ * `reconcile.Reconcile`), so a hung view blocks them for every sandbox. One
+ * whose helper runs is ended by it within the probe timeout; one left with no
+ * helper is named here, rather than waited on for good.
+ */
+async function refuseWhileAnotherViewHangs(sb: Sandbox): Promise<void> {
+	const others = (await store.all()).filter((meta) => meta.name !== sb.sandbox);
+	const hung = (
+		await Promise.all(
+			others.map(async (meta) =>
+				(await unwatchedViewFailure(meta.name))?.failure === "hung"
+					? [meta]
+					: [],
+			),
+		)
+	).flat();
+	if (hung.length === 0) return;
+	throw new Error(
+		hung
+			.map(
+				(meta) =>
+					`the masking view of ${meta.name} stopped responding with no helper to stop it, and Lima waits on it for every sandbox\n` +
+					`  stop it first: cd ${meta.cwd} && playpen stop`,
+			)
+			.join("\n"),
+	);
+}
+
+/**
  * A view that exits or hangs while no helper watches leaves its mount at the
  * mountpoint, and Lima's inspect stats every mount's location: the VM then
  * does not read as running, and `limactl stop -f` reads no pids and kills
- * nothing, though qemu may still run. So this comes before anything asks
- * Lima, and goes by qemu's pid. The reason is left for `sayWhyStopped`, as
- * the helper leaves it. A live helper does all of this itself.
+ * nothing, though qemu may still run. So this goes by qemu's pid. The reason
+ * is left for `sayWhyStopped`, as the helper leaves it, and only while qemu
+ * runs. A live helper does all of this itself.
  */
 async function stopOnFailedView(sb: Sandbox): Promise<void> {
-	if ((await liveHelper(sb.sandbox)) !== null) return;
-	const view = await mountedView(sb.sandbox);
-	if (view === undefined) return;
-	const failure = await viewFailure(view);
-	if (failure === undefined) return;
-	await abandonView(sb.sandbox, view, failure);
-	if (await qemuRunning(sb.instance)) await lima.stop(sb.instance, true);
+	const failed = await unwatchedViewFailure(sb.sandbox);
+	if (failed === undefined) return;
+	const running = await qemuRunning(sb.instance);
+	if (running)
+		await writeStopReason(sb.sandbox, VIEW_STOP_REASONS[failed.failure]);
+	await abandonView(failed.view, failed.failure);
+	if (running) await lima.stop(sb.instance, true);
 }
 
-/** One probe, given as long as the helper gives one. */
+/**
+ * A view still mounted with no live helper to watch it, if it has failed.
+ * Changes nothing, so `list` can say so too.
+ */
+export async function unwatchedViewFailure(
+	sandbox: string,
+): Promise<{ view: View; failure: ViewFailure } | undefined> {
+	if ((await liveHelper(sandbox)) !== null) return undefined;
+	const view = await mountedView(sandbox);
+	if (view === undefined) return undefined;
+	const failure = await viewFailure(view);
+	return failure === undefined ? undefined : { view, failure };
+}
+
+/**
+ * One probe, given as long as the helper gives one. A view whose connection
+ * is gone, or that does not answer in time, is hung while its process runs
+ * and has exited once it does not, whenever in the probe it died.
+ */
 async function viewFailure(view: View): Promise<ViewFailure | undefined> {
 	if (!(await view.alive())) return "exited";
 	let timer: NodeJS.Timeout | undefined;
-	const hung = new Promise<ViewFailure>((resolve) => {
-		timer = setTimeout(() => resolve("hung"), VIEW_PROBE_TIMEOUT_MS);
+	const timedOut = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), VIEW_PROBE_TIMEOUT_MS);
+	});
+	const answered = view.probe().catch((err: unknown) => {
+		console.error(`warning: could not probe the masking view: ${err}`);
+		return true;
 	});
 	try {
-		return await Promise.race([view.probe().then(() => undefined), hung]);
+		if (await Promise.race([answered, timedOut])) return undefined;
 	} finally {
 		clearTimeout(timer);
 	}
+	return (await view.alive()) ? "hung" : "exited";
 }
 
 /**
@@ -833,11 +898,13 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
+	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
+	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);

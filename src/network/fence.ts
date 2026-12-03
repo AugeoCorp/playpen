@@ -5,6 +5,7 @@ import {
 	open,
 	readFile,
 	readlink,
+	realpath,
 	stat,
 	unlink,
 } from "node:fs/promises";
@@ -95,7 +96,8 @@ const portForward = z.object(
 );
 
 const helperRecord = ownerSchema.extend({
-	gatekeeperPort: z.number(),
+	/** Absent until the gatekeeper listens. */
+	gatekeeperPort: z.number().optional(),
 	/** False between the helper starting and the guest first answering. */
 	ready: z.boolean(),
 	/**
@@ -259,23 +261,29 @@ async function netNamespace(pid: number): Promise<string | null> {
 }
 
 /**
- * Whether a `/proc/<pid>/cmdline` (NUL-separated argv) belongs to qemu. The
- * pid file outlives the process it names, and the kernel recycles pids, so a
- * pid that now belongs to an unrelated process -- another program entirely,
- * or a qemu for a different instance after a reboot -- must not be trusted as
- * "our qemu is running".
+ * Whether a `/proc/<pid>/cmdline` (NUL-separated argv) is the qemu Lima started
+ * with `pidFile`. The pid file outlives the process it names, and the kernel
+ * recycles pids, so a pid that now belongs to another program, or to another
+ * instance's qemu, must not pass for this one. Lima (2.2.0,
+ * `pkg/driver/qemu/qemu.go`) gives every qemu `-pidfile` with the path of the
+ * instance's own pid file, its home's symlinks resolved.
  */
-export function looksLikeQemu(cmdline: string): boolean {
-	const argv0 = cmdline.split("\0")[0] ?? "";
-	return basename(argv0).startsWith("qemu-system");
+export function isQemuFor(cmdline: string, pidFile: string): boolean {
+	const argv = cmdline.split("\0");
+	return (
+		basename(argv[0] ?? "").startsWith("qemu-system") &&
+		argv.some((arg, at) => arg === "-pidfile" && argv[at + 1] === pidFile)
+	);
 }
 
 /** Lima's own file, and it outlives the process it names, so nothing here
- * trusts the number beyond asking /proc whether it is still qemu. */
-async function qemuPid(instance: string): Promise<number | null> {
+ * trusts the number beyond asking /proc whether it is still this qemu. */
+export async function qemuPid(instance: string): Promise<number | null> {
+	let pidFile: string;
 	let raw: string;
 	try {
-		raw = await readFile(join(limaHome(), instance, "qemu.pid"), "utf8");
+		pidFile = await realpath(join(limaHome(), instance, "qemu.pid"));
+		raw = await readFile(pidFile, "utf8");
 	} catch {
 		return null;
 	}
@@ -287,7 +295,7 @@ async function qemuPid(instance: string): Promise<number | null> {
 	} catch {
 		return null;
 	}
-	return looksLikeQemu(cmdline) ? pid : null;
+	return isQemuFor(cmdline, pidFile) ? pid : null;
 }
 
 /**

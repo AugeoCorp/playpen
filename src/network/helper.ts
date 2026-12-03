@@ -15,6 +15,7 @@ import {
 	type View,
 	type ViewFailure,
 	type ViewRequest,
+	writeStopReason,
 } from "../share/view.ts";
 import { sleep } from "../time.ts";
 import {
@@ -182,11 +183,27 @@ export async function runHelper(
 	const reattach = state !== "stopped";
 	if (reattach) say(`${instance} is already fenced; reattaching`);
 
+	// Before the view, so a second `playpen start` that finds the VM stopped
+	// while this one mounts it waits for this helper rather than starting
+	// another beside it.
+	let record: HelperRecord = {
+		...(await self()),
+		ready: false,
+		egress: false,
+		policy: stamp,
+	};
+	const report = async (patch: Partial<HelperRecord>): Promise<void> => {
+		record = { ...record, ...patch };
+		await writeHelper(sandbox, record);
+	};
+	await report({});
+
 	let view: View | undefined;
 	try {
 		view = await viewForBoot(sandbox, instance, request, reattach);
 	} catch (err) {
 		say(err instanceof Error ? err.message : String(err));
+		await unlink(paths.helper).catch(() => {});
 		return 1;
 	}
 	const unsupervise =
@@ -203,6 +220,7 @@ export async function runHelper(
 		log: jsonLineAppender(paths.gatekeeperLog),
 	});
 	say(`gatekeeper listening on 127.0.0.1:${gatekeeper.port}`);
+	await report({ gatekeeperPort: gatekeeper.port });
 
 	const relay = socatListen(paths.egress, `TCP:127.0.0.1:${gatekeeper.port}`);
 
@@ -229,19 +247,6 @@ export async function runHelper(
 			{ stdio: "inherit" },
 		);
 	}
-
-	let record: HelperRecord = {
-		...(await self()),
-		gatekeeperPort: gatekeeper.port,
-		ready: false,
-		egress: false,
-		policy: stamp,
-	};
-	const report = async (patch: Partial<HelperRecord>): Promise<void> => {
-		record = { ...record, ...patch };
-		await writeHelper(sandbox, record);
-	};
-	await report({});
 
 	let stopping = false;
 	const teardown = async (vmGone: boolean): Promise<void> => {
@@ -404,9 +409,11 @@ export function superviseView(
 }
 
 /**
- * One pass of the supervisor. A view that has exited or hung leaves the guest
- * without its project, so the VM is stopped and the reason left for the next
- * session to say. A stop that fails is tried again on the next pass.
+ * One pass of the supervisor. A view that has exited, hung or lost its
+ * connection leaves the guest without its project, so the VM is stopped and
+ * the reason left for the next session to say. The supervisor runs a pass
+ * only while qemu runs, so the reason is true. What fails of taking the view
+ * down or stopping the VM is tried again on the next pass.
  *
  * The probe is a child process, since a stat from here would hold one of
  * Node's few threadpool threads for as long as the view hangs. One runs at a
@@ -420,10 +427,13 @@ export function viewCheck(
 	stopVm: () => Promise<void>,
 ): () => Promise<void> {
 	let probingSince: number | undefined;
+	let connectionGone = false;
 	let failure: ViewFailure | undefined;
+	let abandoned = false;
 
 	async function failed(): Promise<ViewFailure | undefined> {
 		if (!(await view.alive())) return "exited";
+		if (connectionGone) return "hung";
 		if (probingSince !== undefined)
 			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
 				? "hung"
@@ -431,8 +441,12 @@ export function viewCheck(
 		probingSince = performance.now();
 		void view
 			.probe()
-			.catch((err: unknown) =>
-				say(`warning: could not probe the masking view: ${err}`),
+			.then(
+				(answered) => {
+					connectionGone = !answered;
+				},
+				(err: unknown) =>
+					say(`warning: could not probe the masking view: ${err}`),
 			)
 			.finally(() => {
 				probingSince = undefined;
@@ -442,10 +456,20 @@ export function viewCheck(
 
 	return async () => {
 		if (failure === undefined) {
-			failure = await failed();
-			if (failure === undefined) return;
-			say(VIEW_STOP_REASONS[failure]);
-			await abandonView(sandbox, view, failure);
+			const found = await failed();
+			if (found === undefined) return;
+			say(VIEW_STOP_REASONS[found]);
+			await writeStopReason(sandbox, VIEW_STOP_REASONS[found]);
+			failure = found;
+		}
+		if (!abandoned) {
+			await abandonView(view, failure).then(
+				() => {
+					abandoned = true;
+				},
+				(err: unknown) =>
+					say(`warning: could not take the masking view down: ${err}`),
+			);
 		}
 		await stopVm().catch((err: unknown) =>
 			say(`warning: could not stop the VM: ${err}`),

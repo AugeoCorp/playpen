@@ -14,8 +14,12 @@ const HOUR_MS = 3_600_000;
 let calls: string[];
 let probes: number;
 let alive: boolean;
-/** Answers the probe in flight; until then it hangs. */
-let answer: () => void;
+/** Answers the probe in flight, true while its connection holds; until then it hangs. */
+let answer: (answered: boolean) => void;
+/** Settles the probe in flight as a stat that could not run at all. */
+let probeFails: (err: Error) => void;
+/** How many more times taking the view's mount off the mountpoint fails. */
+let unmountFailures: number;
 /** Milliseconds on the monotonic clock. */
 let monotonic: number;
 
@@ -26,8 +30,9 @@ function fakeView(): View {
 		alive: async () => alive,
 		probe: () => {
 			probes += 1;
-			return new Promise((resolve) => {
+			return new Promise((resolve, reject) => {
 				answer = resolve;
+				probeFails = reject;
 			});
 		},
 		kill: async () => {
@@ -35,6 +40,10 @@ function fakeView(): View {
 		},
 		stop: async () => {
 			calls.push("stop the view");
+			if (unmountFailures > 0) {
+				unmountFailures -= 1;
+				throw new Error("fusermount3: not found");
+			}
 		},
 	};
 }
@@ -50,6 +59,8 @@ beforeEach(async () => {
 	probes = 0;
 	alive = true;
 	answer = () => {};
+	probeFails = () => {};
+	unmountFailures = 0;
 	monotonic = 0;
 	mock.method(performance, "now", () => monotonic);
 	mock.method(console, "error", () => {});
@@ -89,7 +100,7 @@ describe("viewCheck()", () => {
 	describe("with a view that answers", () => {
 		beforeEach(async () => {
 			await checkView();
-			answer();
+			answer(true);
 			await setImmediate();
 			monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
 			await checkView();
@@ -123,6 +134,65 @@ describe("viewCheck()", () => {
 
 		it("writes the reason before the stop that ends the session's shell", () => {
 			assert.equal(reasonBeforeStop, true);
+		});
+	});
+
+	describe("when the probe finds the view's connection gone, with its process still running", () => {
+		beforeEach(async () => {
+			await checkView();
+			answer(false);
+			await setImmediate();
+			await checkView();
+		});
+
+		it("kills the view and takes its mount off the mountpoint before it stops the VM, without waiting out the timeout", () => {
+			assert.deepEqual(calls, [
+				"kill the view",
+				"stop the view",
+				"stop the VM",
+			]);
+		});
+
+		it("leaves the reason for the next session", async () => {
+			assert.equal(
+				await stopReason(),
+				"playpen is stopping the VM: the masking view stopped responding\n",
+			);
+		});
+	});
+
+	describe("when the stat cannot be run at all", () => {
+		beforeEach(async () => {
+			await checkView();
+			probeFails(new Error("stat: Permission denied"));
+			await setImmediate();
+			await checkView();
+		});
+
+		it("leaves the VM running, since that says nothing of the view", () => {
+			assert.deepEqual(calls, []);
+		});
+
+		it("probes again on the next check", () => {
+			assert.equal(probes, 2);
+		});
+	});
+
+	describe("when the view exits and its mount cannot be taken off at first", () => {
+		beforeEach(async () => {
+			alive = false;
+			unmountFailures = 1;
+			await checkView();
+			await checkView();
+		});
+
+		it("stops the VM anyway, then tries the unmount again with the stop on the next pass", () => {
+			assert.deepEqual(calls, [
+				"stop the view",
+				"stop the VM",
+				"stop the view",
+				"stop the VM",
+			]);
 		});
 	});
 
@@ -169,6 +239,26 @@ describe("viewCheck()", () => {
 					await stopReason(),
 					"playpen is stopping the VM: the masking view stopped responding\n",
 				);
+			});
+		});
+
+		describe("for longer than the timeout, with an unmount that fails at first", () => {
+			beforeEach(async () => {
+				unmountFailures = 1;
+				monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
+				await checkView();
+				await checkView();
+			});
+
+			it("tries the kill and the unmount again on the next pass, as well as the stop", () => {
+				assert.deepEqual(calls, [
+					"kill the view",
+					"stop the view",
+					"stop the VM",
+					"kill the view",
+					"stop the view",
+					"stop the VM",
+				]);
 			});
 		});
 

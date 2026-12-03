@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { limaHome } from "../config.ts";
 import { exists } from "../fs.ts";
-import { fencePaths } from "../network/fence.ts";
+import { fencePaths, qemuPid } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
 import {
 	INSTANCE_PREFIX,
@@ -18,6 +18,7 @@ import {
 	feed,
 	mustSucceed,
 } from "../sh.ts";
+import { sleep } from "../time.ts";
 
 /** Subset of `limactl list --format json` we rely on. */
 export interface Instance {
@@ -48,30 +49,43 @@ function parseInstance(value: unknown): Instance | null {
 }
 
 /**
- * `limactl list --format json` emits one JSON object per line, not an array,
- * so this parses line-wise and skips anything unrecognizable rather than
- * failing the whole listing over one odd row. Throws when limactl itself fails.
+ * Every instance's name, from Lima's directory listing alone. `--quiet` lists
+ * them without inspecting any, and inspecting one stats each of its mounts'
+ * locations on the host, which a hung masking view blocks.
  */
-export async function list(): Promise<Instance[]> {
+export async function names(): Promise<string[]> {
 	const { stdout } = mustSucceed(
 		"limactl list",
-		await capture(LIMACTL, ["list", "--format", "json"]),
+		await capture(LIMACTL, ["list", "--quiet"]),
 	);
-	return stdout
-		.split("\n")
-		.filter((line) => line.trim() !== "")
-		.flatMap((line) => {
-			try {
-				const parsed = parseInstance(JSON.parse(line));
-				return parsed ? [parsed] : [];
-			} catch {
-				return [];
-			}
-		});
+	return stdout.split("\n").filter((line) => line.trim() !== "");
 }
 
+/**
+ * Inspects only the instance named, so another instance's hung masking view
+ * cannot block it. Lima exits non-zero for a name with no instance directory,
+ * so that is checked first; one whose directory has no lima.yaml it still
+ * reports, as Broken. Throws when limactl itself fails.
+ */
 export async function get(name: string): Promise<Instance | null> {
-	return (await list()).find((i) => i.name === name) ?? null;
+	if (!(await exists(join(limaHome(), name)))) return null;
+	const { stdout } = mustSucceed(
+		"limactl list",
+		await capture(LIMACTL, ["list", "--format", "json", name]),
+	);
+	return (
+		stdout
+			.split("\n")
+			.flatMap((line) => {
+				try {
+					const parsed = parseInstance(JSON.parse(line));
+					return parsed ? [parsed] : [];
+				} catch {
+					return [];
+				}
+			})
+			.find((instance) => instance.name === name) ?? null
+	);
 }
 
 /**
@@ -155,10 +169,37 @@ function assertOurs(operation: string, name: string): void {
 	}
 }
 
+/** How long a qemu gets to go after the SIGKILL a force stop sends it. */
+const KILL_WINDOW_MS = 10_000;
+
+/**
+ * A force stop is checked: `limactl stop -f` exits 0 having killed nothing
+ * when it cannot inspect the instance, such as one with a dead masking view
+ * still at a mount's location. So a qemu still running after it, by its pid
+ * file and /proc, is killed here and waited for.
+ */
 export async function stop(name: string, force = false): Promise<void> {
 	assertOurs("stop", name);
 	const args = force ? ["stop", "-f", name] : ["stop", name];
 	mustSucceed("limactl stop", await capture(LIMACTL, args));
+	if (force) await killQemu(name);
+}
+
+async function killQemu(name: string): Promise<void> {
+	const pid = await qemuPid(name);
+	if (pid === null) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+		throw err;
+	}
+	const deadline = Date.now() + KILL_WINDOW_MS;
+	while ((await qemuPid(name)) === pid) {
+		if (Date.now() > deadline)
+			throw new Error(`qemu (pid ${pid}) of ${name} survived SIGKILL`);
+		await sleep(100);
+	}
 }
 
 export async function remove(name: string): Promise<void> {
