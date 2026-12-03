@@ -79,7 +79,7 @@ describe("runHelper()", () => {
 
 		it("exits non-zero and leaves no record behind", async () => {
 			assert.equal(code, 1);
-			assert.equal(await fence.liveHelper(SANDBOX), null);
+			assert.equal(await fence.liveHelper(SANDBOX), undefined);
 		});
 	});
 });

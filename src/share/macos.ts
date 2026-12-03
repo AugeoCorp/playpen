@@ -1,4 +1,4 @@
-import type { View } from "./view.ts";
+import type { View, ViewControl } from "./view.ts";
 
 const UNSUPPORTED =
 	"masked paths are not supported on macOS yet; remove `masked` from the config to start";
@@ -20,5 +20,10 @@ export async function liveView(): Promise<View | undefined> {
 
 /** Nothing on macOS mounts a view, so none is ever left mounted. */
 export async function mountedView(): Promise<View | undefined> {
+	return undefined;
+}
+
+/** Nothing on macOS mounts a view, so none is ever found. */
+export async function unrecordedView(): Promise<ViewControl | undefined> {
 	return undefined;
 }

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { shareDir } from "../config.ts";
 import { writeAtomic } from "../fs.ts";
-import { describeIssue } from "../issue.ts";
 import { entryPattern, entryStartPattern } from "../lima/entry.ts";
+import { readRecord } from "../record.ts";
 import { assertSandboxName } from "../session/identity.ts";
 import { ownerSchema } from "../session/proc.ts";
 
@@ -19,7 +19,7 @@ import { ownerSchema } from "../session/proc.ts";
  * policy in `policy.json`, and the network helper runs the view: the helper already
  * lives as long as the VM, outside bwrap, and reattaches when it is restarted.
  */
-export interface View {
+export interface View extends ViewControl {
 	/** The host directory Lima shares in place of the project. */
 	path: string;
 	/** Fixed while the view runs; a change takes a restart of the VM. */
@@ -29,6 +29,13 @@ export interface View {
 	 * view recorded before records held one.
 	 */
 	version: number | undefined;
+}
+
+/**
+ * What checks on a view and takes it down, which is all a view found without
+ * its record offers.
+ */
+export interface ViewControl {
 	/** Whether the view's process still runs. */
 	alive(): Promise<boolean>;
 	/**
@@ -67,6 +74,11 @@ export interface Share {
 	 * the mountpoint, whether or not it still runs.
 	 */
 	mountedView(sandbox: string): Promise<View | undefined>;
+	/**
+	 * Whatever view is at this sandbox's mountpoint, or serving it, found
+	 * without its record, for a sandbox whose record cannot be read.
+	 */
+	unrecordedView(sandbox: string): Promise<ViewControl | undefined>;
 }
 
 /** How long the view may take to answer a stat before it counts as hung. */
@@ -92,7 +104,7 @@ export const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
  * connection still mounted here.
  */
 export async function abandonView(
-	view: View,
+	view: ViewControl,
 	failure: ViewFailure,
 ): Promise<void> {
 	if (failure === "hung") await view.kill();
@@ -156,31 +168,13 @@ export async function writeViewRequest(
 }
 
 /**
- * Only a missing file is no request. Throws on any other read error, and on a
- * file that will not parse, rather than reading it as no request:
- * that would share an empty mountpoint, or start a sandbox with nothing
- * masked.
+ * A request that will not parse throws rather than reading as none, which
+ * would share an empty mountpoint, or start a sandbox with nothing masked.
  */
 export async function readViewRequest(
 	sandbox: string,
 ): Promise<ViewRequest | undefined> {
-	const path = viewPaths(sandbox).request;
-	let raw: string;
-	try {
-		raw = await readFile(path, "utf8");
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw err;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (err) {
-		throw new Error(`${path}: ${err instanceof Error ? err.message : err}`);
-	}
-	const result = viewRequest.safeParse(parsed);
-	if (!result.success) throw new Error(describeIssue(result.error, path));
-	return result.data;
+	return readRecord(viewPaths(sandbox).request, viewRequest);
 }
 
 /**
@@ -225,22 +219,23 @@ const viewRecord = ownerSchema.extend({
 
 export type ViewRecord = z.infer<typeof viewRecord>;
 
+/** No record clears it. */
 export async function writeViewRecord(
 	sandbox: string,
-	record: ViewRecord,
+	record: ViewRecord | undefined,
 ): Promise<void> {
-	await writeAtomic(viewPaths(sandbox).record, `${JSON.stringify(record)}\n`);
+	const path = viewPaths(sandbox).record;
+	if (record === undefined) {
+		await unlink(path).catch(() => {});
+		return;
+	}
+	await writeAtomic(path, `${JSON.stringify(record)}\n`);
 }
 
 export async function readViewRecord(
 	sandbox: string,
 ): Promise<ViewRecord | undefined> {
-	try {
-		const raw = await readFile(viewPaths(sandbox).record, "utf8");
-		return viewRecord.parse(JSON.parse(raw));
-	} catch {
-		return undefined;
-	}
+	return readRecord(viewPaths(sandbox).record, viewRecord);
 }
 
 /** No reason clears it, once a session has said it. */

@@ -461,7 +461,7 @@ async function bothVerdicts(): Promise<string | null> {
 
 async function helperKilled(): Promise<string | null> {
 	const helper = await liveHelper(sandbox);
-	if (helper === null) return "no live helper to kill";
+	if (helper === undefined) return "no live helper to kill";
 	process.kill(helper.pid, "SIGKILL");
 	await sleep(2000);
 	if (!lima.isRunning(await lima.get(instance))) return "the VM stopped too";

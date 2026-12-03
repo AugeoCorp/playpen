@@ -164,7 +164,7 @@ export async function runHelper(
 	const request = await readViewRequest(sandbox);
 
 	const running = await liveHelper(sandbox);
-	if (running !== null) {
+	if (running !== undefined) {
 		say(`a helper for ${sandbox} is already running (pid ${running.pid})`);
 		return 1;
 	}
@@ -203,7 +203,7 @@ export async function runHelper(
 		view = await viewForBoot(sandbox, instance, request, reattach);
 	} catch (err) {
 		say(err instanceof Error ? err.message : String(err));
-		await unlink(paths.helper).catch(() => {});
+		await writeHelper(sandbox, undefined);
 		return 1;
 	}
 	const unsupervise =
@@ -264,7 +264,7 @@ export async function runHelper(
 			await removeSocket(paths.control);
 			await view?.stop();
 		}
-		await unlink(paths.helper).catch(() => {});
+		await writeHelper(sandbox, undefined);
 	};
 	for (const signal of ["SIGTERM", "SIGINT"] as const) {
 		process.on(signal, () => {

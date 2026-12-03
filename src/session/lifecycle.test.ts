@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock, type TestContext, test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { z } from "zod";
 import { baseImage } from "../image/base.ts";
 import {
 	type ImageOptions,
@@ -23,8 +24,9 @@ import {
 } from "../image/render.ts";
 import { rewriteConfig } from "../lima/client.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
+import { readRecord } from "../record.ts";
 import { FUSEVIEW_VERSION } from "../share/build.ts";
-import { VIEW_PROBE_TIMEOUT_MS } from "../share/view.ts";
+import { readViewRecord, VIEW_PROBE_TIMEOUT_MS } from "../share/view.ts";
 import { baseInstanceName, isBaseInstance } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
 
@@ -92,6 +94,11 @@ let leftView:
 	| undefined;
 /** Whether the view that dies while probed has died yet. */
 let leftViewDied = false;
+/**
+ * How the view found at the mountpoint without its record fares, if one is
+ * found: playpen looks only when it cannot read the sandbox's records.
+ */
+let foundView: "answers" | "hung" | undefined;
 /** Another sandbox, whose helper is dead and whose view was left hung. */
 const OTHER = "other-0123abcd";
 let otherViewHung = false;
@@ -116,6 +123,24 @@ mock.module("../prompt.ts", {
 	},
 });
 
+/** The view found without a record: hung, as `otherViewHung` says, for the other sandbox. */
+function unrecordedView(sandbox: string) {
+	const fares = sandbox === OTHER ? otherViewHung && "hung" : foundView;
+	if (!fares) return undefined;
+	return {
+		alive: async () => true,
+		// Never answers while hung.
+		probe: async () => (fares === "hung" ? new Promise(() => {}) : true),
+		kill: async () => {
+			calls.push("abort and kill the found view");
+		},
+		stop: async () => {
+			calls.push("stop the found view");
+			foundView = undefined;
+		},
+	};
+}
+
 mock.module("../share/platform.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
@@ -124,34 +149,40 @@ mock.module("../share/platform.ts", {
 			if (viewUnpreparable !== undefined) throw new Error(viewUnpreparable);
 			viewBuilt = fenced ? "after the fence" : "before the fence";
 		},
-		mountedView: async (sandbox: string) =>
-			sandbox === OTHER
-				? otherViewHung
+		unrecordedView: async (sandbox: string) => unrecordedView(sandbox),
+		// Both read the real view.json first, as the real ones do, so one that
+		// another playpen wrote is refused.
+		async mountedView(sandbox: string) {
+			await readViewRecord(sandbox);
+			if (sandbox === OTHER)
+				return otherViewHung
 					? {
 							alive: async () => true,
 							probe: () => new Promise(() => {}),
 						}
-					: undefined
-				: leftView === undefined
-					? undefined
-					: {
-							alive: async () => leftView !== "exited" && !leftViewDied,
-							// Never answers while hung.
-							probe: async () => {
-								if (leftView === "hung") return new Promise(() => {});
-								if (leftView === "dies while probed") leftViewDied = true;
-								return leftView === "answers";
-							},
-							kill: async () => {
-								calls.push("abort and kill the view");
-							},
-							stop: async () => {
-								calls.push("unmount the view");
-								deadMount = false;
-							},
+					: undefined;
+			return leftView === undefined
+				? undefined
+				: {
+						alive: async () => leftView !== "exited" && !leftViewDied,
+						// Never answers while hung.
+						probe: async () => {
+							if (leftView === "hung") return new Promise(() => {});
+							if (leftView === "dies while probed") leftViewDied = true;
+							return leftView === "answers";
 						},
-		liveView: async () =>
-			viewMasks === undefined
+						kill: async () => {
+							calls.push("abort and kill the view");
+						},
+						stop: async () => {
+							calls.push("unmount the view");
+							deadMount = false;
+						},
+					};
+		},
+		async liveView(sandbox: string) {
+			await readViewRecord(sandbox);
+			return viewMasks === undefined
 				? undefined
 				: {
 						path: "/data/share/mount",
@@ -160,7 +191,8 @@ mock.module("../share/platform.ts", {
 						stop: async () => {
 							calls.push("stop the view");
 						},
-					},
+					};
+		},
 	},
 });
 
@@ -183,8 +215,11 @@ mock.module("../network/fence.ts", {
 			return exists ? fenceState : "stopped";
 		},
 		qemuRunning: async () => qemuUp,
-		liveHelper: async (sandbox: string) =>
-			helperRunning && sandbox !== OTHER
+		// Reads the real helper.json first, as the real one does, so one that
+		// another playpen wrote is refused.
+		async liveHelper(sandbox: string) {
+			await readRecord(helperRecordOf(sandbox), z.unknown());
+			return helperRunning && sandbox !== OTHER
 				? {
 						pid: 1,
 						start: "1",
@@ -195,7 +230,11 @@ mock.module("../network/fence.ts", {
 						unboundPorts: helperUnbound,
 						policy: "1:2",
 					}
-				: null,
+				: undefined;
+		},
+		clearFence: async () => {
+			calls.push("clear the fence");
+		},
 		// Like the real one: the policy is written whatever state the fence is
 		// in, and a sandbox that is already up behind a gatekeeper is left where
 		// it is rather than started a second time.
@@ -240,6 +279,7 @@ mock.module("../lima/client.ts", {
 			calls.push(force ? "force stop" : "stop");
 			status = "Stopped";
 			fenced = false;
+			qemuUp = false;
 		},
 		remove: async () => {
 			calls.push("delete the VM");
@@ -338,6 +378,7 @@ async function sandboxFor(
 	qemuUp = false;
 	leftView = undefined;
 	leftViewDied = false;
+	foundView = undefined;
 	otherViewHung = false;
 	deadMount = false;
 	t.after(async () => {
@@ -394,6 +435,16 @@ function historyDirOf(sb: Sandbox): string {
 
 function shareDirOf(sb: Sandbox): string {
 	return join(process.env.XDG_DATA_HOME ?? "", "playpen", "share", sb.sandbox);
+}
+
+function helperRecordOf(sandbox: string): string {
+	return join(
+		process.env.XDG_DATA_HOME ?? "",
+		"playpen",
+		"net",
+		sandbox,
+		"helper.json",
+	);
 }
 
 test("a new sandbox mounts its own host directory, writable, over the guest's ~/.claude/projects, with the guest's modes and owners kept in xattrs there but not in the project", async (t) => {
@@ -1602,6 +1653,131 @@ test("a stop refuses while another sandbox's view hangs with no helper, naming i
 		{ message: OTHER_HANGS },
 	);
 	assert.deepEqual(calls, []);
+});
+
+/** A record cut off mid-object, as no playpen writes one: written by another. */
+async function anotherPlaypenWrote(path: string): Promise<void> {
+	await mkdir(dirname(path), { recursive: true });
+	await writeFile(path, '{"pid": ');
+}
+
+function viewRecordOf(sb: Sandbox): string {
+	return join(shareDirOf(sb), "view.json");
+}
+
+function refusal(path: string): string {
+	return (
+		`${path}: Unexpected end of JSON input\n` +
+		"  this sandbox was started by a different playpen; run `playpen stop && playpen start`"
+	);
+}
+
+test("a start refuses a sandbox whose helper.json another playpen wrote, naming it, rather than start a second helper", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(helperRecordOf(sb.sandbox));
+	await assert.rejects(run(), {
+		message: refusal(helperRecordOf(sb.sandbox)),
+	});
+	assert.deepEqual(calls, []);
+});
+
+test("a start refuses a sandbox whose view.json another playpen wrote, naming it, rather than stop its VM as one whose view is gone", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(viewRecordOf(sb));
+	await assert.rejects(run(), { message: refusal(viewRecordOf(sb)) });
+	assert.deepEqual(calls, []);
+});
+
+test("stopping a sandbox whose helper.json another playpen wrote stops it through Lima, then clears its fence", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(helperRecordOf(sb.sandbox));
+	t.mock.method(console, "error", () => {});
+	const { stop } = await import("./lifecycle.ts");
+	await stop(sb);
+	assert.deepEqual(calls, ["stop", "clear the fence"]);
+});
+
+test("removing a sandbox whose helper.json another playpen wrote deletes it, then clears its fence", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(helperRecordOf(sb.sandbox));
+	t.mock.method(console, "error", () => {});
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	assert.deepEqual(calls, ["force stop", "delete the VM", "clear the fence"]);
+});
+
+test("stopping a sandbox whose helper.json another playpen wrote takes down the view it finds hung before asking Lima, then force stops its qemu", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(helperRecordOf(sb.sandbox));
+	foundView = "hung";
+	qemuUp = true;
+	t.mock.method(console, "error", () => {});
+	const { stop } = await import("./lifecycle.ts");
+	await withProbeTimedOut(t, () => stop(sb));
+	assert.deepEqual(calls, [
+		"abort and kill the found view",
+		"stop the found view",
+		"force stop",
+		"clear the fence",
+	]);
+});
+
+test("stopping a sandbox whose view.json another playpen wrote stops the view it finds once the VM is gone", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(viewRecordOf(sb));
+	foundView = "answers";
+	t.mock.method(console, "error", () => {});
+	const { stop } = await import("./lifecycle.ts");
+	await stop(sb);
+	assert.deepEqual(calls, ["stop", "clear the fence", "stop the found view"]);
+});
+
+test("stopping a sandbox whose view.json another playpen wrote clears it, so the next start begins clean", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await anotherPlaypenWrote(viewRecordOf(sb));
+	t.mock.method(console, "error", () => {});
+	const { stop } = await import("./lifecycle.ts");
+	await stop(sb);
+	await run();
+	assert.ok(calls.includes("start behind the gatekeeper"), calls.join(", "));
+});
+
+test("removing a sandbox whose view.json another playpen wrote deletes it, then stops the view it finds", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	await anotherPlaypenWrote(viewRecordOf(sb));
+	foundView = "answers";
+	t.mock.method(console, "error", () => {});
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	assert.deepEqual(calls, [
+		"force stop",
+		"delete the VM",
+		"clear the fence",
+		"stop the found view",
+	]);
+});
+
+test("a start refuses while another sandbox, whose helper.json another playpen wrote, has a view found hung, naming it", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	await anotherSandboxHangs();
+	await anotherPlaypenWrote(helperRecordOf(OTHER));
+	await assert.rejects(withProbeTimedOut(t, run), { message: OTHER_HANGS });
 });
 
 test("a start leaves alone a masking view that still answers, though no helper runs", async (t) => {

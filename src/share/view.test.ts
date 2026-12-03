@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	namesViewMount,
+	readViewRecord,
 	readViewRequest,
 	viewPaths,
 	writeViewRequest,
@@ -49,6 +50,45 @@ describe("view", () => {
 				{ location: "/home/me/api", mountPoint: viewPaths(SANDBOX).mount },
 			])}}`;
 			assert.equal(namesViewMount(limaYaml, SANDBOX), false);
+		});
+	});
+
+	describe("readViewRecord()", () => {
+		describe("without a record", () => {
+			it("finds no view", async () => {
+				assert.equal(await readViewRecord(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a record that is not JSON", () => {
+			beforeEach(async () => {
+				await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
+				await writeFile(viewPaths(SANDBOX).record, '{"pid": ');
+			});
+
+			it("refuses it as unreadable, naming the file, rather than finding no view", async () => {
+				await assert.rejects(readViewRecord(SANDBOX), {
+					name: "UnreadableRecord",
+					message: `${viewPaths(SANDBOX).record}: Unexpected end of JSON input`,
+				});
+			});
+		});
+
+		describe("with a record of another shape", () => {
+			beforeEach(async () => {
+				await mkdir(viewPaths(SANDBOX).dir, { recursive: true });
+				await writeFile(
+					viewPaths(SANDBOX).record,
+					'{"pid": 7, "start": "1", "boot": "b", "masked": [], "connection": "7"}',
+				);
+			});
+
+			it("refuses it as unreadable, naming the file and the key, rather than finding no view", async () => {
+				await assert.rejects(readViewRecord(SANDBOX), {
+					name: "UnreadableRecord",
+					message: `${viewPaths(SANDBOX).record}: \`connection\` Invalid input: expected number, received string`,
+				});
+			});
 		});
 	});
 

@@ -14,9 +14,14 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { dataDir, limaHome } from "../config.ts";
 import { readAppended, sizeOrZero, writeAtomic } from "../fs.ts";
-import { describeIssue } from "../issue.ts";
+import { readRecord } from "../record.ts";
 import { assertSandboxName } from "../session/identity.ts";
-import { isLive, ownerSchema } from "../session/proc.ts";
+import {
+	isLive,
+	type Owner,
+	ownerSchema,
+	processesWhere,
+} from "../session/proc.ts";
 import { networkMode } from "../session/projectconfig.ts";
 import { capture } from "../sh.ts";
 import { sleep } from "../time.ts";
@@ -122,29 +127,26 @@ const helperRecord = ownerSchema.extend({
 
 export type HelperRecord = z.infer<typeof helperRecord>;
 
+/** No record clears it. */
 export async function writeHelper(
 	sandbox: string,
-	record: HelperRecord,
+	record: HelperRecord | undefined,
 ): Promise<void> {
-	await writeAtomic(fencePaths(sandbox).helper, `${JSON.stringify(record)}\n`);
-}
-
-async function readHelper(sandbox: string): Promise<HelperRecord | null> {
-	try {
-		const raw = await readFile(fencePaths(sandbox).helper, "utf8");
-		return helperRecord.parse(JSON.parse(raw));
-	} catch {
-		return null;
+	const path = fencePaths(sandbox).helper;
+	if (record === undefined) {
+		await unlink(path).catch(() => {});
+		return;
 	}
+	await writeAtomic(path, `${JSON.stringify(record)}\n`);
 }
 
 /** The helper recorded for this sandbox, if its process is still that process. */
 export async function liveHelper(
 	sandbox: string,
-): Promise<HelperRecord | null> {
-	const record = await readHelper(sandbox);
-	if (record === null) return null;
-	return (await isLive(record)) ? record : null;
+): Promise<HelperRecord | undefined> {
+	const record = await readRecord(fencePaths(sandbox).helper, helperRecord);
+	if (record === undefined) return undefined;
+	return (await isLive(record)) ? record : undefined;
 }
 
 /** Returns whether this changed what was on disk, so a caller can say that a
@@ -221,9 +223,9 @@ const policyFile = z.object(
  */
 export async function readPolicy(sandbox: string): Promise<Policy> {
 	const path = fencePaths(sandbox).policy;
-	const result = policyFile.safeParse(JSON.parse(await readFile(path, "utf8")));
-	if (!result.success) throw new Error(describeIssue(result.error, path));
-	return result.data;
+	const policy = await readRecord(path, policyFile);
+	if (policy === undefined) throw new Error(`${path} does not exist`);
+	return policy;
 }
 
 export type FenceState =
@@ -241,8 +243,8 @@ export interface FenceFacts {
 	/** qemu's network namespace, or null when no qemu is running. */
 	guestNetNs: string | null;
 	ourNetNs: string;
-	/** The live helper for this sandbox, or null. */
-	helper: HelperRecord | null;
+	/** The live helper for this sandbox, if one runs. */
+	helper: HelperRecord | undefined;
 }
 
 export function classifyFence(facts: FenceFacts): FenceState {
@@ -323,6 +325,26 @@ export async function fenceStatus(
 	});
 }
 
+/** What cli.ts routes to the helper; it takes the sandbox and the instance. */
+const HELPER_COMMAND = "__net-helper";
+
+/**
+ * Whether an argv is a network helper for this sandbox, whichever playpen ran
+ * it: `spawnHelper` ends every helper's argv with these three.
+ */
+export function isHelperFor(
+	argv: readonly string[],
+	sandbox: string,
+	instance: string,
+): boolean {
+	const [command, helperSandbox, helperInstance] = argv.slice(-3);
+	return (
+		command === HELPER_COMMAND &&
+		helperSandbox === sandbox &&
+		helperInstance === instance
+	);
+}
+
 export function cliPath(): string {
 	return join(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
 }
@@ -342,7 +364,7 @@ async function spawnHelper(
 	try {
 		const child = spawn(
 			process.execPath,
-			[cliPath(), "__net-helper", sandbox, instance],
+			[cliPath(), HELPER_COMMAND, sandbox, instance],
 			{ detached: true, stdio: ["ignore", log.fd, log.fd] },
 		);
 		child.unref();
@@ -474,7 +496,7 @@ async function afterEarlierHelper(
 		const state = await fenceStatus(sandbox, instance);
 		if (state === "sealed" || state === "sealed-no-egress") return state;
 		const helper = await liveHelper(sandbox);
-		if (helper === null || state === "unsealed") return state;
+		if (helper === undefined || state === "unsealed") return state;
 		if (state !== "stopped") stoppedSince = Date.now();
 		const now = Date.now();
 		if (now - stoppedSince > STOPPED_WINDOW_MS || now > deadline) {
@@ -515,6 +537,53 @@ export async function killFenceLeftovers(sandbox: string): Promise<void> {
 		`__net-inside ${sandbox} `,
 	])
 		await capture("pkill", ["-9", "-f", pattern]);
+}
+
+/**
+ * How long a helper gets to exit once its VM is gone: it notices on its next
+ * poll (`POLL_MS` in helper.ts), then stops its view, which takes up to
+ * `STOP_WINDOW_MS` (share/fuseview.ts) for each of two signals.
+ */
+const HELPER_EXIT_WINDOW_MS = 30_000;
+
+/**
+ * Clears the fence of a sandbox whose VM is gone, without its helper.json,
+ * which another playpen may have written: any helper for it is found by argv
+ * and waited for, then its leftovers, sockets and record go. A helper still
+ * running after the window is named rather than killed, since one booting the
+ * VM for an interrupted start looks the same from here.
+ */
+export async function clearFence(
+	sandbox: string,
+	instance: string,
+): Promise<void> {
+	const paths = fencePaths(sandbox);
+	const deadline = Date.now() + HELPER_EXIT_WINDOW_MS;
+	let helpers = await processesWhere((argv) =>
+		isHelperFor(argv, sandbox, instance),
+	);
+	while (helpers.length > 0) {
+		if (Date.now() > deadline) {
+			const pids = helpers.map(({ pid }) => pid).join(" ");
+			throw new Error(
+				`the network helper for ${sandbox} (pid ${pids}) has not exited since its VM stopped; see ${paths.helperLog}\n` +
+					`  if no other playpen is starting this sandbox, stop it with: kill ${pids}`,
+			);
+		}
+		await sleep(250);
+		helpers = await stillLive(helpers);
+	}
+	await killFenceLeftovers(sandbox);
+	await removeSocket(paths.egress);
+	await removeSocket(paths.control);
+	await writeHelper(sandbox, undefined);
+}
+
+async function stillLive(helpers: readonly Owner[]): Promise<Owner[]> {
+	const live = await Promise.all(
+		helpers.map(async (helper) => ((await isLive(helper)) ? [helper] : [])),
+	);
+	return live.flat();
 }
 
 /** Best effort: a socket file that is already gone is the outcome wanted. */

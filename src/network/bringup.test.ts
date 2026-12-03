@@ -29,7 +29,7 @@ function startHelper(): EventEmitter {
 	helpersStarted++;
 	const child = Object.assign(new EventEmitter(), { unref() {} });
 	void (async () => {
-		if ((await fence.liveHelper(SANDBOX)) !== null) {
+		if ((await fence.liveHelper(SANDBOX)) !== undefined) {
 			child.emit("exit", 1);
 			return;
 		}

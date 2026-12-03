@@ -1,9 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { Socket } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
-import { isLive, owner } from "../session/proc.ts";
+import { isLive, type Owner, owner, processesWhere } from "../session/proc.ts";
 import { capture } from "../sh.ts";
 import { sleep } from "../time.ts";
 import { buildFuseview, FUSEVIEW_VERSION, fuseviewBinary } from "./build.ts";
@@ -11,6 +11,7 @@ import { mountAt } from "./mountinfo.ts";
 import {
 	readViewRecord,
 	type View,
+	type ViewControl,
 	type ViewRecord,
 	viewPaths,
 	writeViewRecord,
@@ -54,7 +55,7 @@ export async function startView(
 	await mkdir(paths.mount, { recursive: true, mode: 0o700 });
 	// Detached and its own process group, so it outlives a helper that is
 	// killed, as the VM does; the next helper adopts it. Its stderr is the
-	// helper's, helper.log.
+	// helper's, helper.log. `isFuseviewFor` reads this argv.
 	const child = spawn(binary, [project, paths.mount, ...masked], {
 		detached: true,
 		stdio: ["ignore", "pipe", "inherit"],
@@ -93,8 +94,38 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 export async function mountedView(sandbox: string): Promise<View | undefined> {
 	const record = await readViewRecord(sandbox);
 	if (record === undefined) return undefined;
-	if (!(await holdsMount(sandbox, record))) return undefined;
+	if (!(await holdsMount(sandbox, record.connection))) return undefined;
 	return viewOf(sandbox, record);
+}
+
+/**
+ * Found from mountinfo and /proc alone: whatever is mounted at the mountpoint,
+ * and every fuseview serving it.
+ */
+export async function unrecordedView(
+	sandbox: string,
+): Promise<ViewControl | undefined> {
+	const mountpoint = viewPaths(sandbox).mount;
+	const mount = await mountAt(mountpoint);
+	const servers = await processesWhere((argv) =>
+		isFuseviewFor(argv, mountpoint),
+	);
+	if (mount === undefined && servers.length === 0) return undefined;
+	return controlOf(sandbox, { servers, connection: mount?.minor });
+}
+
+/**
+ * Whether an argv is a fuseview serving `mountpoint`, whichever version: every
+ * binary playpen has run is named `fuseview-<version>`, and `startView` gives
+ * it the mountpoint second.
+ */
+export function isFuseviewFor(
+	argv: readonly string[],
+	mountpoint: string,
+): boolean {
+	return (
+		basename(argv[0] ?? "").startsWith("fuseview-") && argv[2] === mountpoint
+	);
 }
 
 /**
@@ -138,9 +169,19 @@ function mounted(child: ChildProcess): Promise<void> {
 
 async function holdsMount(
 	sandbox: string,
-	record: ViewRecord,
+	connection: number,
 ): Promise<boolean> {
-	return (await mountAt(viewPaths(sandbox).mount))?.minor === record.connection;
+	return (await mountAt(viewPaths(sandbox).mount))?.minor === connection;
+}
+
+/**
+ * A view's processes and its FUSE connection: from its record, or, for a
+ * view found without one, any number of processes and no connection when
+ * nothing is mounted.
+ */
+interface Served {
+	servers: Owner[];
+	connection: number | undefined;
 }
 
 function viewOf(sandbox: string, record: ViewRecord): View {
@@ -148,10 +189,20 @@ function viewOf(sandbox: string, record: ViewRecord): View {
 		path: viewPaths(sandbox).mount,
 		masked: record.masked,
 		version: record.version,
-		alive: () => isLive(record),
+		...controlOf(sandbox, {
+			servers: [record],
+			connection: record.connection,
+		}),
+	};
+}
+
+function controlOf(sandbox: string, served: Served): ViewControl {
+	return {
+		alive: async () =>
+			(await Promise.all(served.servers.map(isLive))).includes(true),
 		probe: () => probe(viewPaths(sandbox).mount),
-		kill: () => kill(sandbox, record),
-		stop: () => stop(sandbox, record),
+		kill: () => kill(sandbox, served),
+		stop: () => stop(sandbox, served),
 	};
 }
 
@@ -202,34 +253,42 @@ function probe(mountpoint: string): Promise<boolean> {
  * it is unmounted its number goes to the next mount, so aborting it again
  * could cut off someone else's.
  */
-async function kill(sandbox: string, record: ViewRecord): Promise<void> {
-	if (await holdsMount(sandbox, record)) await abort(record);
-	await signalled(record, "SIGKILL");
+async function kill(sandbox: string, served: Served): Promise<void> {
+	const { connection } = served;
+	if (connection !== undefined && (await holdsMount(sandbox, connection)))
+		await abort(connection);
+	await Promise.all(
+		served.servers.map((server) => signalled(server, "SIGKILL")),
+	);
 }
 
 /**
  * fusectl is not always mounted; without it the kill alone has to free what
  * waits on the view.
  */
-async function abort(record: ViewRecord): Promise<void> {
+async function abort(connection: number): Promise<void> {
 	if ((await mountAt(FUSE_CONNECTIONS)) === undefined) {
 		console.error(
 			`${FUSE_CONNECTIONS} is not mounted, so the view is killed without aborting its connection`,
 		);
 		return;
 	}
-	const file = join(FUSE_CONNECTIONS, String(record.connection), "abort");
+	const file = join(FUSE_CONNECTIONS, String(connection), "abort");
 	await writeFile(file, "1").catch((err: unknown) =>
 		console.error(`cannot abort the view's connection: ${err}`),
 	);
 }
 
 /** SIGTERM unmounts the view. One that has not gone in time is killed. */
-async function stop(sandbox: string, record: ViewRecord): Promise<void> {
-	const paths = viewPaths(sandbox);
-	if (!(await signalled(record, "SIGTERM"))) await signalled(record, "SIGKILL");
-	await unmountLeftover(paths.mount);
-	await unlink(paths.record).catch(() => {});
+async function stop(sandbox: string, served: Served): Promise<void> {
+	await Promise.all(
+		served.servers.map(async (server) => {
+			if (!(await signalled(server, "SIGTERM")))
+				await signalled(server, "SIGKILL");
+		}),
+	);
+	await unmountLeftover(viewPaths(sandbox).mount);
+	await writeViewRecord(sandbox, undefined);
 }
 
 /**
@@ -246,17 +305,17 @@ async function unmountLeftover(mountpoint: string): Promise<void> {
 
 /** Whether the view was gone, or went within the window after `signal`. */
 async function signalled(
-	record: ViewRecord,
+	server: Owner,
 	signal: NodeJS.Signals,
 ): Promise<boolean> {
-	if (!(await isLive(record))) return true;
+	if (!(await isLive(server))) return true;
 	try {
-		process.kill(record.pid, signal);
+		process.kill(server.pid, signal);
 	} catch {
 		// Gone between the check and the signal.
 	}
 	const deadline = Date.now() + STOP_WINDOW_MS;
-	while (await isLive(record)) {
+	while (await isLive(server)) {
 		if (Date.now() > deadline) return false;
 		await sleep(100);
 	}

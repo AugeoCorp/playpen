@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
 	access,
 	chmod,
@@ -47,8 +49,12 @@ mock.module("./mountinfo.ts", {
 	},
 });
 
-const { liveView, mountedView, startView } = await import("./fuseview.ts");
-const { readViewRecord, writeViewRecord } = await import("./view.ts");
+const { liveView, mountedView, startView, unrecordedView } = await import(
+	"./fuseview.ts"
+);
+const { readViewRecord, viewPaths, writeViewRecord } = await import(
+	"./view.ts"
+);
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
 const SERVES = `#!/bin/sh
@@ -500,6 +506,100 @@ describe("fuseview", () => {
 		it("rejects with stat's complaint when the stat fails for any other reason", async () => {
 			await statSays(STAT_IS_REFUSED);
 			await assert.rejects(view.probe(), /Permission denied/);
+		});
+	});
+
+	describe("unrecordedView()", () => {
+		/** A process whose argv is a fuseview's, serving `served`, until SIGTERM. */
+		async function serving(served: string): Promise<ChildProcess> {
+			const script = join(root, "serve.js");
+			await writeFile(
+				script,
+				'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);',
+			);
+			const child = spawn(process.execPath, [script, served], {
+				argv0: join(root, "fuseview-v3"),
+			});
+			await once(child, "spawn");
+			return child;
+		}
+
+		/** As the fake does: the marker beside the binary is the mount. */
+		async function mounted(): Promise<void> {
+			await fake(SERVES);
+			await mkdir(dirname(mountpoint()), { recursive: true });
+			await writeFile(join(root, "mounted"), "");
+		}
+
+		describe("with nothing mounted and nothing serving", () => {
+			it("finds none", async () => {
+				assert.equal(await unrecordedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a fuseview serving another sandbox's mountpoint", () => {
+			let other: ChildProcess;
+
+			beforeEach(async () => {
+				other = await serving(join(root, "elsewhere", "mount"));
+			});
+
+			afterEach(() => {
+				other.kill("SIGKILL");
+			});
+
+			it("finds none", async () => {
+				assert.equal(await unrecordedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a fuseview serving its mount, and a record another playpen wrote", () => {
+			let server: ChildProcess;
+
+			beforeEach(async () => {
+				await mounted();
+				server = await serving(mountpoint());
+				await writeFile(viewPaths(SANDBOX).record, '{"pid": ');
+			});
+
+			afterEach(() => {
+				server.kill("SIGKILL");
+			});
+
+			it("finds it running", async () => {
+				assert.equal(await (await unrecordedView(SANDBOX))?.alive(), true);
+			});
+
+			it("finds one whose stop ends it", async () => {
+				await (await unrecordedView(SANDBOX))?.stop();
+				// Killed before its handler is in place, it has a signal, not a code.
+				assert.notEqual(
+					server.exitCode ?? server.signalCode,
+					null,
+					"the view is still running",
+				);
+			});
+
+			it("finds one whose stop clears the record", async () => {
+				await (await unrecordedView(SANDBOX))?.stop();
+				assert.equal(await readViewRecord(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a mount left and nothing serving it", () => {
+			beforeEach(async () => {
+				await mounted();
+				await writeFile(join(root, "events"), "");
+			});
+
+			it("finds it, not running", async () => {
+				assert.equal(await (await unrecordedView(SANDBOX))?.alive(), false);
+			});
+
+			it("finds one whose stop unmounts it, lazily", async () => {
+				await (await unrecordedView(SANDBOX))?.stop();
+				assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
+			});
 		});
 	});
 

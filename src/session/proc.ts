@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { z } from "zod";
 
 /**
@@ -55,4 +55,30 @@ export async function self(): Promise<Owner> {
 export async function isLive(owner: Owner): Promise<boolean> {
 	if (owner.boot !== (await bootId())) return false;
 	return (await startTime(owner.pid)) === owner.start;
+}
+
+/**
+ * Every process whose argv passes `test`, by its identity when it was found.
+ * The identity is read before the argv and checked again after it, so the argv
+ * read belongs to that process and not to one that took its pid in between.
+ */
+export async function processesWhere(
+	test: (argv: string[]) => boolean,
+): Promise<Owner[]> {
+	const pids = (await readdir("/proc"))
+		.filter((name) => /^\d+$/.test(name))
+		.map(Number);
+	const found = await Promise.all(
+		pids.map(async (pid) => {
+			const identity = await owner(pid);
+			if (identity === null) return [];
+			const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(
+				() => undefined,
+			);
+			if (cmdline === undefined) return [];
+			const argv = cmdline.replace(/\0$/, "").split("\0");
+			return test(argv) && (await isLive(identity)) ? [identity] : [];
+		}),
+	);
+	return found.flat();
 }

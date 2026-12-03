@@ -13,6 +13,7 @@ import * as lima from "../lima/client.ts";
 import { entryPattern } from "../lima/entry.ts";
 import {
 	bringUp,
+	clearFence,
 	fenceStatus,
 	liveHelper,
 	qemuRunning,
@@ -24,18 +25,25 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
+import { UnreadableRecord } from "../record.ts";
 import { FUSEVIEW_VERSION } from "../share/build.ts";
-import { liveView, mountedView, prepareView } from "../share/platform.ts";
+import {
+	liveView,
+	mountedView,
+	prepareView,
+	unrecordedView,
+} from "../share/platform.ts";
 import {
 	abandonView,
 	readStopReason,
 	sharesViewAsProject,
 	VIEW_PROBE_TIMEOUT_MS,
 	VIEW_STOP_REASONS,
-	type View,
+	type ViewControl,
 	type ViewFailure,
 	viewPaths,
 	writeStopReason,
+	writeViewRecord,
 	writeViewRequest,
 } from "../share/view.ts";
 import * as history from "./history.ts";
@@ -632,7 +640,7 @@ function fenced(sb: Sandbox, policy: Policy): Promise<void> {
  */
 async function warnWithoutEgress(sb: Sandbox): Promise<void> {
 	const helper = await liveHelper(sb.sandbox);
-	if (helper === null || helper.egress) return;
+	if (helper === undefined || helper.egress) return;
 	console.error(`warning: ${sb.sandbox} has no network`);
 	for (const line of NO_EGRESS_ADVICE) console.error(`  ${line}`);
 }
@@ -657,6 +665,7 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
+	await refuseUnreadableRecords(sb);
 	await readyForLima(sb);
 	const found = await lima.get(sb.instance);
 	const template = found ? await renderTemplate(sb) : undefined;
@@ -780,6 +789,34 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 }
 
 /**
+ * helper.json and view.json are what `start` decides by. Read as absent, an
+ * unreadable one would have it start a second helper beside the live one, or
+ * force stop a healthy VM as one whose view is gone.
+ */
+async function refuseUnreadableRecords(sb: Sandbox): Promise<void> {
+	const unreadable = await unreadableRecords(sb);
+	if (unreadable.length === 0) return;
+	throw new Error(
+		[
+			...unreadable.map(({ message }) => message),
+			"  this sandbox was started by a different playpen; run `playpen stop && playpen start`",
+		].join("\n"),
+	);
+}
+
+async function unreadableRecords(sb: Sandbox): Promise<UnreadableRecord[]> {
+	const reads = await Promise.allSettled([
+		liveHelper(sb.sandbox),
+		liveView(sb.sandbox),
+	]);
+	return reads.flatMap((read) => {
+		if (read.status === "fulfilled") return [];
+		if (read.reason instanceof UnreadableRecord) return [read.reason];
+		throw read.reason;
+	});
+}
+
+/**
  * Before anything asks Lima about the sandbox, in `start`, `stop` and
  * `remove`: Lima cannot inspect an instance whose dead view is still at a
  * mount's location, and blocks on a hung one. The reason the VM stopped is
@@ -854,12 +891,28 @@ async function stopOnFailedView(sb: Sandbox): Promise<void> {
  */
 export async function unwatchedViewFailure(
 	sandbox: string,
-): Promise<{ view: View; failure: ViewFailure } | undefined> {
-	if ((await liveHelper(sandbox)) !== null) return undefined;
-	const view = await mountedView(sandbox);
+): Promise<{ view: ViewControl; failure: ViewFailure } | undefined> {
+	const view = await unwatchedView(sandbox);
 	if (view === undefined) return undefined;
 	const failure = await viewFailure(view);
 	return failure === undefined ? undefined : { view, failure };
+}
+
+/**
+ * A sandbox whose records this playpen cannot read may have a helper watching
+ * or not, so its view is found without them and counts as unwatched: what is
+ * done to a failed one, a helper does too, and either can do it first.
+ */
+async function unwatchedView(
+	sandbox: string,
+): Promise<ViewControl | undefined> {
+	try {
+		if ((await liveHelper(sandbox)) !== undefined) return undefined;
+		return await mountedView(sandbox);
+	} catch (err) {
+		if (!(err instanceof UnreadableRecord)) throw err;
+		return unrecordedView(sandbox);
+	}
 }
 
 /**
@@ -867,7 +920,9 @@ export async function unwatchedViewFailure(
  * is gone, or that does not answer in time, is hung while its process runs
  * and has exited once it does not, whenever in the probe it died.
  */
-async function viewFailure(view: View): Promise<ViewFailure | undefined> {
+async function viewFailure(
+	view: ViewControl,
+): Promise<ViewFailure | undefined> {
 	if (!(await view.alive())) return "exited";
 	let timer: NodeJS.Timeout | undefined;
 	const timedOut = new Promise<false>((resolve) => {
@@ -989,20 +1044,55 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
+	const unreadable = await stoppingWithout(sb);
 	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
+	await clearUnreadable(sb, unreadable);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
+	const unreadable = await stoppingWithout(sb);
 	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);
 		await lima.remove(sb.instance);
 	}
+	await clearUnreadable(sb, unreadable);
 	// Its helper stops it once the VM is gone; this covers a helper that was
 	// killed first.
 	await (await liveView(sb.sandbox))?.stop();
 	await store.remove(sb.sandbox);
+}
+
+/** The records `stop` and `remove` go without, said before they begin. */
+async function stoppingWithout(sb: Sandbox): Promise<UnreadableRecord[]> {
+	const unreadable = await unreadableRecords(sb);
+	for (const { message } of unreadable) {
+		console.error(`warning: ${message}`);
+		console.error(
+			`  written by a different playpen; going without it, and clearing it once ${sb.sandbox} is stopped`,
+		);
+	}
+	return unreadable;
+}
+
+/**
+ * Once qemu is gone, what an unreadable record would have named is found from
+ * /proc and mountinfo instead, and taken down, and the records go with it, so
+ * the next start begins clean.
+ */
+async function clearUnreadable(
+	sb: Sandbox,
+	unreadable: readonly UnreadableRecord[],
+): Promise<void> {
+	if (unreadable.length === 0) return;
+	if (await qemuRunning(sb.instance))
+		throw new Error(
+			`${sb.instance} still runs, so its unreadable records are kept`,
+		);
+	await clearFence(sb.sandbox, sb.instance);
+	await (await unrecordedView(sb.sandbox))?.stop();
+	await writeViewRecord(sb.sandbox, undefined);
 }

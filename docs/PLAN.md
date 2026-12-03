@@ -325,6 +325,20 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       and `list` names a failed unwatched view without asking it. Lima's network
       reconcile still inspects every instance, so `start`, `stop` and `remove`
       refuse, naming the sandbox, while another's view hangs with no helper.
+- [x] A sandbox record that is there but will not parse is never read as absent:
+      `readRecord` (`src/record.ts`) reads every JSON record under the data
+      directory's `net/` and `share/`, a missing file as none and an unparseable
+      one as an `UnreadableRecord` naming it. `start` refuses a sandbox whose
+      `helper.json` or `view.json` it cannot read, since read as absent either
+      would have it start a second helper or force stop a healthy VM: another
+      playpen started it, and `playpen stop && playpen start` is the fix. `stop`
+      and `remove` go without them: the view is found from mountinfo and the
+      `fuseview` whose argv names the mountpoint, and checked as one no helper
+      watches, before Lima is asked; once qemu is gone, any `__net-helper` for
+      the sandbox, found by argv, gets 30 s to exit (`stop` refuses, naming it,
+      if it does not), then the fence's leftovers, the view and both records go.
+      Another sandbox's view, checked before Lima is asked, is found the same
+      way when its records cannot be read.
 - [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
       host needs no Go. Playpen expects one version, `FUSEVIEW_VERSION` in
       `src/share/build.ts`, and names the binary and its release `fuseview-v<N>`

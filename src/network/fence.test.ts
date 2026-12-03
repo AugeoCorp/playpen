@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+	access,
 	mkdir,
 	mkdtemp,
 	realpath,
@@ -15,7 +17,9 @@ import { self } from "../session/proc.ts";
 import { fakeQemu } from "../testing/fakeqemu.ts";
 import {
 	classifyFence,
+	clearFence,
 	fencePaths,
+	isHelperFor,
 	isQemuFor,
 	liveHelper,
 	policyStamp,
@@ -78,7 +82,7 @@ test("qemu in another network namespace with a ready helper is sealed", () => {
 
 test("a fenced VM whose helper died has nothing answering its egress", () => {
 	assert.equal(
-		classifyFence({ guestNetNs: THEIRS, ourNetNs: OURS, helper: null }),
+		classifyFence({ guestNetNs: THEIRS, ourNetNs: OURS, helper: undefined }),
 		"sealed-no-gatekeeper",
 	);
 });
@@ -306,6 +310,13 @@ test("a policy.json whose secrets are malformed is refused", async (t) => {
 	);
 });
 
+test("a policy.json that was never written is refused, naming it, rather than read as no policy", async (t) => {
+	await dataDir(t);
+	await assert.rejects(readPolicy("api-abc123"), {
+		message: `${fencePaths("api-abc123").policy} does not exist`,
+	});
+});
+
 test("a policy.json with no secrets at all is refused rather than read as injecting nothing", async (t) => {
 	await dataDir(t);
 	await policyWithSecrets(undefined);
@@ -331,14 +342,115 @@ test("a helper that wrote its record before the policy field existed is still fo
 	assert.deepEqual(await liveHelper("api-abc123"), { ...older, policy: "" });
 });
 
-test("a helper.json that is not a helper record reads as no helper", async (t) => {
+test("a sandbox with no helper.json has no helper", async (t) => {
+	await dataDir(t);
+	assert.equal(await liveHelper("api-abc123"), undefined);
+});
+
+test("a helper.json that is not a helper record is refused, naming the file and the key, rather than read as no helper", async (t) => {
 	await dataDir(t);
 	await mkdir(fencePaths("api-abc123").dir, { recursive: true });
 	await writeFile(
 		fencePaths("api-abc123").helper,
 		JSON.stringify({ ...helper, ...(await self()), ready: "yes" }),
 	);
-	assert.equal(await liveHelper("api-abc123"), null);
+	await assert.rejects(liveHelper("api-abc123"), {
+		name: "UnreadableRecord",
+		message: `${fencePaths("api-abc123").helper}: \`ready\` Invalid input: expected boolean, received string`,
+	});
+});
+
+test("a helper.json that is not JSON is refused, naming the file, rather than read as no helper", async (t) => {
+	await dataDir(t);
+	await mkdir(fencePaths("api-abc123").dir, { recursive: true });
+	await writeFile(fencePaths("api-abc123").helper, '{"pid": ');
+	await assert.rejects(liveHelper("api-abc123"), (err: Error) =>
+		err.message.startsWith(`${fencePaths("api-abc123").helper}: `),
+	);
+});
+
+test("a network helper is known by the command, sandbox and instance its argv ends with, whatever ran it", () => {
+	assert.equal(
+		isHelperFor(
+			[
+				"/usr/bin/node",
+				"--experimental-strip-types",
+				"/opt/playpen/src/cli.ts",
+				"__net-helper",
+				"api-abc123",
+				"playpen-api-abc123",
+			],
+			"api-abc123",
+			"playpen-api-abc123",
+		),
+		true,
+	);
+});
+
+test("another sandbox's helper, or this sandbox's inside half, is not its helper", () => {
+	const cli = ["/usr/bin/node", "/opt/playpen/src/cli.ts"];
+	assert.equal(
+		isHelperFor(
+			[...cli, "__net-helper", "web-def456", "playpen-web-def456"],
+			"api-abc123",
+			"playpen-api-abc123",
+		),
+		false,
+	);
+	assert.equal(
+		isHelperFor(
+			[...cli, "__net-inside", "api-abc123", "playpen-api-abc123"],
+			"api-abc123",
+			"playpen-api-abc123",
+		),
+		false,
+	);
+});
+
+/** helper.json as another playpen left it, and the sockets its fence left. */
+async function fenceLeftBehind(): Promise<void> {
+	const paths = fencePaths("api-abc123");
+	await mkdir(paths.dir, { recursive: true });
+	await writeFile(paths.helper, '{"pid": ');
+	await writeFile(paths.egress, "");
+	await writeFile(paths.control, "");
+}
+
+async function gone(path: string): Promise<boolean> {
+	return access(path).then(
+		() => false,
+		() => true,
+	);
+}
+
+test("clearing a fence whose VM is gone removes helper.json and its sockets, so the next start begins clean", async (t) => {
+	await dataDir(t);
+	await fenceLeftBehind();
+	await clearFence("api-abc123", "playpen-api-abc123");
+	const paths = fencePaths("api-abc123");
+	assert.deepEqual(
+		{
+			helper: await gone(paths.helper),
+			egress: await gone(paths.egress),
+			control: await gone(paths.control),
+		},
+		{ helper: true, egress: true, control: true },
+	);
+});
+
+test("clearing a fence waits for a helper still running for it, found by its argv, to exit first", async (t) => {
+	await dataDir(t);
+	await fenceLeftBehind();
+	const helper = spawn(process.execPath, [
+		"-e",
+		"setTimeout(() => {}, 500)",
+		"__net-helper",
+		"api-abc123",
+		"playpen-api-abc123",
+	]);
+	await once(helper, "spawn");
+	await clearFence("api-abc123", "playpen-api-abc123");
+	assert.notEqual(helper.exitCode, null, "the helper was still running");
 });
 
 async function dirMode(path: string): Promise<number> {
