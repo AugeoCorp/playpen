@@ -870,6 +870,40 @@ test("an approved config that is gone, approved at a terminal, starts the sandbo
 	assert.deepEqual(calls, ["start behind the gatekeeper", "ready ~/.claude"]);
 });
 
+/** Whether `path` is still approved, asked with no terminal so nothing new is. */
+async function stillApproved(
+	t: TestContext,
+	sb: Sandbox,
+	path: string,
+): Promise<boolean> {
+	const { approveMounts } = await import("./trust.ts");
+	withTerminal(t, false);
+	return (await approveMounts(sb.sandbox, [path])).includes(path);
+}
+
+test("approving the removal of an approved config forgets the mounts it named", async (t) => {
+	const { sb, run } = await sandboxFor(t, SHARED);
+	const shared = await sharedDir(sb);
+	await approveMount(sb, shared);
+	await rm(join(sb.cwd, "playpen.config.js"));
+	withTerminal(t, true);
+	answer = true;
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.equal(await stillApproved(t, sb, shared), false);
+});
+
+test("a refused start keeps the mounts approved before it", async (t) => {
+	const { sb, run } = await sandboxFor(t, SHARED);
+	const shared = await sharedDir(sb);
+	await approveMount(sb, shared);
+	await writeFile(join(sb.cwd, "playpen.config.js"), `${SHARED}\n`, "utf8");
+	withTerminal(t, false);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), { message: /^start refused: / });
+	assert.equal(await stillApproved(t, sb, shared), true);
+});
+
 test("a load error's control characters reach the refusal escaped", async (t) => {
 	const { run } = await sandboxFor(t, 'throw new Error("\\u001b[2J");');
 	await assert.rejects(run(), {

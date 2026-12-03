@@ -42,11 +42,12 @@ async function scenario(
 	const dir = await mkdtemp(join(tmpdir(), "playpen-trust-"));
 	const data = await mkdtemp(join(tmpdir(), "playpen-data-"));
 	const previous = process.env.XDG_DATA_HOME;
-	const tty = process.stdin.isTTY;
+	const stdin = process.stdin;
+	const tty = stdin.isTTY;
 	process.env.XDG_DATA_HOME = data;
-	process.stdin.isTTY = false;
+	stdin.isTTY = false;
 	t.after(async () => {
-		process.stdin.isTTY = tty;
+		stdin.isTTY = tty;
 		if (previous === undefined) delete process.env.XDG_DATA_HOME;
 		else process.env.XDG_DATA_HOME = previous;
 		await rm(dir, { recursive: true, force: true });
