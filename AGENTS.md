@@ -150,10 +150,13 @@ Claude Code cloud container, the `cloud-vm-test` skill
 ## Review Findings
 
 A finding from a person, Copilot or an agent becomes work only when it shows
-normal use breaking or the guest reaching outside its mounts. Check it against
-the code first. Everything else is answered once on its thread and resolved, or
-asked of The Operator; races that need precise timing, double failures and
-guesses about future changes are not work on their own.
+normal use breaking or the guest reading or writing outside its mounts. Masked
+paths are not in the mount: the guest can only read or write a file whose
+current path is inside the project and not masked, and nothing past that rule
+gets guarded. Check a finding against the code first. Everything else is
+answered once on its thread and resolved, or asked of The Operator; races that
+need precise timing, double failures and guesses about future changes are not
+work on their own.
 
 ## Do Not Relitigate
 
