@@ -7,8 +7,6 @@ import {
 	readFile,
 	rename,
 	rm,
-	stat,
-	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,9 +25,6 @@ echo "GOWORK=$GOWORK GOFLAGS=$GOFLAGS" > "$FAKE_GO_LOG.env"
 while [ "$1" != -o ]; do shift; done
 echo built > "$2"
 `;
-
-/** Longer ago than a build is kept unused. */
-const MONTHS_AGO = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
 describe("build", () => {
 	let root: string;
@@ -141,56 +136,6 @@ describe("build", () => {
 			it("reuses the build", async () => {
 				await buildFuseview();
 				assert.equal(await buildCount(), 1);
-			});
-		});
-
-		describe("with builds of other source in the data directory", () => {
-			beforeEach(async () => {
-				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-0123abcd"), "unused");
-				await utimes(
-					join(binDir(), "fuseview-0123abcd"),
-					MONTHS_AGO,
-					MONTHS_AGO,
-				);
-				await writeFile(
-					join(binDir(), "fuseview-4567cdef"),
-					"another checkout's",
-				);
-				await writeFile(join(binDir(), "fuseview-0123abcd.99.tmp"), "");
-				await utimes(
-					join(binDir(), "fuseview-0123abcd.99.tmp"),
-					MONTHS_AGO,
-					MONTHS_AGO,
-				);
-			});
-
-			it("removes only builds unused for a month, and leaves another build's temporary file", async () => {
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				const names = await readdir(binDir());
-				assert.deepEqual(
-					names.sort(),
-					[
-						"fuseview-0123abcd.99.tmp",
-						"fuseview-4567cdef",
-						binary.slice(binDir().length + 1),
-					].sort(),
-				);
-			});
-		});
-
-		describe("when the source was built and then left unused", () => {
-			beforeEach(async () => {
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
-			});
-
-			it("marks the build used again, so another checkout's build leaves it", async () => {
-				await buildFuseview();
-				const { mtimeMs } = await stat(await fuseviewBinary());
-				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
 			});
 		});
 

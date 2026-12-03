@@ -79,7 +79,7 @@ test("rejects an entry not in normal form rather than cleaning it", () => {
 		"./.env",
 		"config/../.env",
 		"config//.env",
-		"target/",
+		"target//",
 		"node_modules",
 	]);
 	assert.deepEqual(r.masked, ["node_modules"]);
@@ -87,8 +87,14 @@ test("rejects an entry not in normal form rather than cleaning it", () => {
 		"./.env",
 		"config/../.env",
 		"config//.env",
-		"target/",
+		"target//",
 	]);
+});
+
+test("keeps a directory named with one trailing slash, as the path without it", () => {
+	const r = validateMasks(["node_modules/", "packages/web/node_modules/"]);
+	assert.deepEqual(r.masked, ["node_modules", "packages/web/node_modules"]);
+	assert.deepEqual(r.rejected, []);
 });
 
 test("absent config yields no masks", async (t) => {
