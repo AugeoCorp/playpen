@@ -209,10 +209,6 @@ function linesOf(contents: string): string[] {
 		.map((line) => line.replace(/\r?\n$/, ""));
 }
 
-export interface TrustedConfig extends ConfigResult {
-	state: TrustState;
-}
-
 /**
  * Load the project config, but only after its import graph has been approved.
  *
@@ -223,10 +219,10 @@ export interface TrustedConfig extends ConfigResult {
 export async function loadTrustedConfig(
 	projectDir: string,
 	sandbox: string,
-): Promise<TrustedConfig> {
+): Promise<ConfigResult> {
 	const legacyIgnore = await hasLegacyIgnore(projectDir);
 	const name = await findConfigFile(projectDir);
-	const skipped = (state: TrustState, error?: string): TrustedConfig => ({
+	const skipped = (error?: string): ConfigResult => ({
 		masked: [],
 		mounts: [],
 		setup: [],
@@ -236,18 +232,16 @@ export async function loadTrustedConfig(
 		rejectedSetup: [],
 		rejectedNetwork: [],
 		legacyIgnore,
-		state,
 		...(error === undefined ? {} : { error }),
 	});
 
 	const record = await readRecord(sandbox);
 	if (name === null) {
-		if (record === undefined) return skipped("absent");
+		if (record === undefined) return skipped();
 		// An unusable record still says something was approved, but not what.
 		const gone = record === "unusable" ? "config" : record.file;
 		if (!process.stdin.isTTY)
 			return skipped(
-				"changed",
 				`the approved ${gone} is gone, and approval needs a terminal; run playpen start in one first`,
 			);
 		console.error("");
@@ -262,14 +256,13 @@ export async function loadTrustedConfig(
 			);
 		}
 		console.error("");
-		if (!(await confirm(`  start without the approved ${gone}? [y/N] `)))
+		if (!(await confirm(`  continue without the approved ${gone}? [y/N] `)))
 			return skipped(
-				"changed",
-				`the approved ${gone} is gone and starting without it was declined; run playpen start again and approve it`,
+				`the approved ${gone} is gone and continuing without it was declined; run playpen start again and approve it`,
 			);
 		await rm(recordPath(sandbox), { force: true });
 		await rm(snapshotDir(sandbox), { recursive: true, force: true });
-		return skipped("changed");
+		return skipped();
 	}
 
 	let graph: ConfigGraph;
@@ -277,7 +270,6 @@ export async function loadTrustedConfig(
 		graph = await readConfigGraph(projectDir, name);
 	} catch (err) {
 		return skipped(
-			"unpinned",
 			`${name} not loaded (${err instanceof Error ? err.message : String(err)})`,
 		);
 	}
@@ -289,7 +281,6 @@ export async function loadTrustedConfig(
 	if (state !== "trusted") {
 		if (!process.stdin.isTTY) {
 			return skipped(
-				state,
 				`${name} ${state === "changed" ? "has changed since you approved it" : "is not yet approved"}, and approval needs a terminal; run playpen start in one first`,
 			);
 		}
@@ -301,6 +292,10 @@ export async function loadTrustedConfig(
 				? `${name} has changed since you approved it.`
 				: `${name} has not been approved for this sandbox yet.`,
 		);
+		if (record !== undefined && record !== "unusable" && record.file !== name)
+			console.error(
+				`  the approved ${record.file} is no longer the file that will load.`,
+			);
 		console.error(
 			`  playpen imports this file on the host, so it runs as you.`,
 		);
@@ -329,7 +324,6 @@ export async function loadTrustedConfig(
 		const ok = await confirm(`  execute ${name} on the host? [y/N] `);
 		if (!ok)
 			return skipped(
-				state,
 				`approving ${name} was declined; run playpen start again and approve it`,
 			);
 		await pinConfig(sandbox, graph);
@@ -340,7 +334,6 @@ export async function loadTrustedConfig(
 	return {
 		...loaded,
 		legacyIgnore,
-		state,
 		...(error === undefined ? {} : { error: `${name} not loaded (${error})` }),
 	};
 }

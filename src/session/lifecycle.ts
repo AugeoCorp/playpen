@@ -70,9 +70,9 @@ async function loadConfig(sb: Sandbox): Promise<{
 		error,
 		legacyIgnore,
 	} = await loadTrustedConfig(sb.cwd, sb.sandbox);
-	// Starting anyway would silently drop every setting the config names.
+	// Going on anyway would silently drop every setting the config names.
 	if (error !== undefined)
-		throw new Error(`start refused: ${escapeUnshowable(error)}`);
+		throw new Error(`refused: ${escapeUnshowable(error)}`);
 	if (legacyIgnore) {
 		console.error(
 			`warning: ${LEGACY_IGNORE_FILE} is no longer read. Move its entries to`,

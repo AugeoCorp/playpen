@@ -781,7 +781,7 @@ test("a config that fails to load refuses the start, saying why, before anything
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(run(), {
 		message:
-			/^start refused: playpen\.config\.js not loaded \(playpen\.config\.js: `network\.secrets\[0\]\.env` must be an environment variable name/,
+			/^refused: playpen\.config\.js not loaded \(playpen\.config\.js: `network\.secrets\[0\]\.env` must be an environment variable name/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -790,7 +790,7 @@ test("a config that fails to load refuses the start, saying why, before anything
 test("an approved config that throws with no message refuses the start, before anything is built", async (t) => {
 	const { run } = await sandboxFor(t, 'throw new Error("");');
 	await assert.rejects(run(), {
-		message: /^start refused: playpen\.config\.js not loaded \(\)$/,
+		message: /^refused: playpen\.config\.js not loaded \(\)$/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -802,7 +802,7 @@ test("a changed config with no terminal to approve it on refuses the start, befo
 	withTerminal(t, false);
 	await assert.rejects(run(), {
 		message:
-			/^start refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
+			/^refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -816,7 +816,7 @@ test("a running sandbox whose config changed, with no terminal, is refused and l
 	withTerminal(t, false);
 	await assert.rejects(run(), {
 		message:
-			/^start refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
+			/^refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
 	});
 	assert.equal(status, "Running");
 	assert.deepEqual(calls, []);
@@ -829,7 +829,7 @@ test("a changed config whose approval is declined refuses the start, before anyt
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(run(), {
 		message:
-			/^start refused: approving playpen\.config\.js was declined; run playpen start again and approve it$/,
+			/^refused: approving playpen\.config\.js was declined; run playpen start again and approve it$/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -841,7 +841,7 @@ test("an approved config that is gone, with no terminal, refuses the start, befo
 	withTerminal(t, false);
 	await assert.rejects(run(), {
 		message:
-			/^start refused: the approved playpen\.config\.js is gone, and approval needs a terminal/,
+			/^refused: the approved playpen\.config\.js is gone, and approval needs a terminal/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -854,7 +854,7 @@ test("an approved config that is gone, declined, refuses the start, before anyth
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(run(), {
 		message:
-			/^start refused: the approved playpen\.config\.js is gone and starting without it was declined/,
+			/^refused: the approved playpen\.config\.js is gone and continuing without it was declined/,
 	});
 	assert.equal(exists, false);
 	assert.deepEqual(calls, []);
@@ -900,15 +900,14 @@ test("a refused start keeps the mounts approved before it", async (t) => {
 	await writeFile(join(sb.cwd, "playpen.config.js"), `${SHARED}\n`, "utf8");
 	withTerminal(t, false);
 	t.mock.method(console, "error", () => {});
-	await assert.rejects(run(), { message: /^start refused: / });
+	await assert.rejects(run(), { message: /^refused: / });
 	assert.equal(await stillApproved(t, sb, shared), true);
 });
 
 test("a load error's control characters reach the refusal escaped", async (t) => {
 	const { run } = await sandboxFor(t, 'throw new Error("\\u001b[2J");');
 	await assert.rejects(run(), {
-		message:
-			/^start refused: playpen\.config\.js not loaded \(\\u\{1b\}\[2J\)$/,
+		message: /^refused: playpen\.config\.js not loaded \(\\u\{1b\}\[2J\)$/,
 	});
 });
 
@@ -927,7 +926,7 @@ test("a config that cannot be loaded is refused with the invisible characters in
 	);
 	await assert.rejects(run(), {
 		message:
-			/^start refused: playpen\.config\.js not loaded \(playpen\.config\.js imports "\.\.\/\\u\{202e\}evil\.js", which is outside/,
+			/^refused: playpen\.config\.js not loaded \(playpen\.config\.js imports "\.\.\/\\u\{202e\}evil\.js", which is outside/,
 	});
 });
 
