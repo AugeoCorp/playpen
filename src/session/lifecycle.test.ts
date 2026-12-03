@@ -874,6 +874,36 @@ test("a masked sandbox builds its view before its network helper starts, so no h
 	assert.equal(viewBuilt, "before the fence");
 });
 
+test("a stopped masked sandbox builds its view before its network helper starts", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	status = "Stopped";
+	fenced = false;
+	viewBuilt = undefined;
+	await run();
+	assert.equal(viewBuilt, "before the fence");
+});
+
+test("a start that attaches to a sandbox running on its view gets no view, so one that cannot be fetched or built does not stop it", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = ["node_modules"];
+	viewBuilt = undefined;
+	viewUnpreparable = "cannot build the masking view: go: not found";
+	await run();
+	assert.equal(viewBuilt, undefined);
+});
+
+test("a running sandbox whose masking view is gone and cannot be prepared is left running", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	calls.length = 0;
+	viewUnpreparable = "cannot build the masking view: go: not found";
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), /cannot build the masking view/);
+	assert.deepEqual(calls, []);
+});
+
 test("a sandbox with no masks builds no view", async (t) => {
 	const { run } = await sandboxFor(t, NO_MASKS);
 	await run();
