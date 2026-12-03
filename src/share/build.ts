@@ -48,16 +48,16 @@ class Unavailable extends Error {
 }
 
 /**
- * The `fuseview` for this checkout's `filter/`: the one already in the data
- * directory, else the release CI published for the same source, else one built
- * with the `go` on PATH. Go 1.21 and newer fetch the toolchain `filter/go.mod`
- * names when theirs is older. Progress goes to this process's stderr, which
- * for the network helper is helper.log, streamed to `playpen start`.
+ * Gets `fuseview` for this checkout's `filter/` on first use and again after
+ * any change to the source: the release CI published for the same source, else
+ * one built with the `go` on PATH. Go 1.21 and newer fetch the toolchain
+ * `filter/go.mod` names when theirs is older. Progress goes to this process's
+ * stderr.
  */
-export async function fuseviewBinary(): Promise<string> {
+export async function buildFuseview(): Promise<void> {
 	const name = await fuseviewName();
 	const binary = fuseviewPath(name);
-	if (await exists(binary)) return binary;
+	if (await exists(binary)) return;
 
 	await mkdir(binDir(), { recursive: true });
 	try {
@@ -68,6 +68,15 @@ export async function fuseviewBinary(): Promise<string> {
 		await build(binary, err.message);
 	}
 	await removeOlderBuilds(name);
+}
+
+/** The `fuseview` that `buildFuseview` got for this checkout's source. */
+export async function fuseviewBinary(): Promise<string> {
+	const binary = fuseviewPath(await fuseviewName());
+	if (!(await exists(binary)))
+		throw new Error(
+			`the masking view is not built from this checkout's source; playpen start builds it`,
+		);
 	return binary;
 }
 
@@ -102,7 +111,7 @@ export async function releaseUnavailable(
  * build paths and no VCS stamp, which also asks git about the checkout and
  * fails when it belongs to another user. Resolves with go's exit code.
  */
-export function buildFuseview(output: string): Promise<number> {
+export function compileFuseview(output: string): Promise<number> {
 	return attach(
 		"go",
 		[
@@ -233,7 +242,7 @@ function checksumFor(file: string, sums: string): string | undefined {
 async function build(binary: string, unavailable: string): Promise<void> {
 	console.error(`building the masking view from ${FILTER_DIR}`);
 	const temp = `${binary}.${process.pid}.tmp`;
-	const code = await buildFuseview(temp).catch((err: unknown) => {
+	const code = await compileFuseview(temp).catch((err: unknown) => {
 		throw new Error(
 			`cannot get the masking view: ${unavailable}, and \`go\` cannot run (${err instanceof Error ? err.message : err}). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 		);

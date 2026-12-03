@@ -60,7 +60,7 @@ jobs:
           go-version-file: "filter/go.mod"
           cache: false
 
-      # The same recipe as a build on a host: buildFuseview() holds the flags.
+      # The same recipe as a build on a host: compileFuseview() holds the flags.
       - name: Build fuseview for linux/amd64
         if: steps.existing.outputs.released != 'true'
         env:
@@ -68,7 +68,7 @@ jobs:
           GOARCH: amd64
         run: |
           mkdir dist
-          node --input-type=module -e 'const { buildFuseview } = await import("./src/share/build.ts"); process.exitCode = await buildFuseview(process.argv[1]);' "$PWD/dist/fuseview-linux-amd64"
+          node --input-type=module -e 'const { compileFuseview } = await import("./src/share/build.ts"); process.exitCode = await compileFuseview(process.argv[1]);' "$PWD/dist/fuseview-linux-amd64"
           cd dist && sha256sum fuseview-linux-amd64 > SHA256SUMS
 
       - name: Publish the release

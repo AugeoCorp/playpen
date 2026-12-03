@@ -252,9 +252,10 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
       reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `fuseview` lives
-      at `<data>/share/bin/fuseview-<source hash>`, fetched or built on first
-      use. A project with no masks shares the project directly, as before.
+      `share.json`, as it asks for a policy in `policy.json`. `start` fetches or
+      builds `fuseview` on first use, before it spawns the helper, into
+      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
+      the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
@@ -267,7 +268,7 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       skips a hash already released. The hash covers only the build's inputs,
       `*.go`, `go.mod` and `go.sum`, and `.gitattributes` keeps `filter/` out of
       line-ending conversion, so every clone of a commit names the same release.
-      It publishes `fuseview-linux-amd64`, built by the same `buildFuseview()`
+      It publishes `fuseview-linux-amd64`, built by the same `compileFuseview()`
       as a local build (static, `-trimpath -buildvcs=false -ldflags=-s -w`, with
       `GOWORK=off GOFLAGS=-mod=readonly`), so both give the same bytes from the
       same source and Go, and its `SHA256SUMS`. Integrity failures stop the
@@ -283,10 +284,9 @@ still goes over each placeholder, so the guest has a writable copy of its own.
 Outside the contract, known limits of the view accepted for now:
 
 - A file is recorded only once the view has seen it at a masked entry. It looks
-  on every lookup, create, attribute read or change, open, read and write, but
-  not on listings, renames or removals. A file the host creates at a masked
-  entry and moves elsewhere before the guest does one of those is not refused
-  there.
+  whenever the guest reaches a path or a placeholder, refused or not, so a file
+  the host creates at a masked entry and moves elsewhere before the guest
+  reaches anything is not refused there.
 - Only the entry itself is recorded, not files under a masked directory: a file
   the host moves out of `secrets/` is readable at its new name.
 - A placeholder's type is the host entry's when the view mounts.

@@ -11,6 +11,7 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
+import { entryPattern } from "../lima/entry.ts";
 import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
@@ -18,7 +19,7 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView } from "../share/platform.ts";
+import { liveView, prepareView } from "../share/platform.ts";
 import { viewPaths, writeViewRequest } from "../share/view.ts";
 import * as history from "./history.ts";
 import { instanceName, sandboxName } from "./identity.ts";
@@ -442,13 +443,12 @@ async function historyOnVmDisk(sb: Sandbox): Promise<boolean> {
 /**
  * Whether Lima shares the masking view as the project, from what it was given
  * when the clone was made. That, not the config, decides whether a view runs.
- * The whole entry is matched, so a read-only mount that names the view's path
- * does not count.
+ * The whole entry is matched, in either spacing, so a read-only mount that
+ * names the view's path does not count.
  */
 async function sharesView(sb: Sandbox): Promise<boolean> {
 	const yaml = await lima.readConfig(sb.instance);
-	const entry = JSON.stringify(projectShare(sb, true));
-	return yaml?.includes(entry) ?? false;
+	return yaml !== undefined && entryPattern(projectShare(sb, true)).test(yaml);
 }
 
 const HISTORY_ON_VM_DISK = [
@@ -500,11 +500,11 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
+	const viewed = await sharesView(sb);
+	if (viewed) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		(await sharesView(sb))
-			? { project: sb.cwd, masked: template.masks }
-			: undefined,
+		viewed ? { project: sb.cwd, masked: template.masks } : undefined,
 	);
 	await fenced(sb, {
 		// A port or a secret's host is a grant, so writing it once is enough.

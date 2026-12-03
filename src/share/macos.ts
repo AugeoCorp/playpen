@@ -1,5 +1,8 @@
 import type { View } from "./view.ts";
 
+/** Nothing to ready: `startView` refuses. */
+export async function prepareView(): Promise<void> {}
+
 /** Where a macOS view goes; until then, a masked project does not start. */
 export async function startView(): Promise<View> {
 	throw new Error(

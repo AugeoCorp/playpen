@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
+	buildFuseview,
 	fuseviewBinary,
 	fuseviewName,
 	releaseUnavailable,
@@ -107,11 +108,12 @@ describe("build", () => {
 		return log.split("\n").filter((line) => line !== "").length;
 	}
 
-	describe("fuseviewBinary()", () => {
+	describe("buildFuseview()", () => {
 		describe("on first use, with no release for the source", () => {
 			let binary: string;
 
 			beforeEach(async () => {
+				await buildFuseview();
 				binary = await fuseviewBinary();
 			});
 
@@ -147,7 +149,7 @@ describe("build", () => {
 			beforeEach(async () => {
 				process.env.GOWORK = "/home/me/go.work";
 				process.env.GOFLAGS = "-mod=mod";
-				await fuseviewBinary();
+				await buildFuseview();
 			});
 
 			afterEach(() => {
@@ -165,12 +167,12 @@ describe("build", () => {
 
 		describe("when the source was built before", () => {
 			beforeEach(async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 			});
 
 			it("reuses the build, without asking GitHub or building again", async () => {
 				asked.length = 0;
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.deepEqual([asked, await buildCount()], [[], 1]);
 			});
 		});
@@ -187,13 +189,14 @@ describe("build", () => {
 			});
 
 			it("installs the released binary, executable", async () => {
+				await buildFuseview();
 				const binary = await fuseviewBinary();
 				await access(binary, constants.X_OK);
 				assert.equal(await readFile(binary, "utf8"), "released\n");
 			});
 
 			it("does not build", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.equal(await buildCount(), 0);
 			});
 
@@ -204,7 +207,7 @@ describe("build", () => {
 				});
 
 				it("rejects, saying so", async () => {
-					await assert.rejects(fuseviewBinary(), {
+					await assert.rejects(buildFuseview(), {
 						message: `${release}/SHA256SUMS lists no fuseview-linux-amd64`,
 					});
 				});
@@ -216,7 +219,7 @@ describe("build", () => {
 				});
 
 				it("rejects, rather than building", async () => {
-					await assert.rejects(fuseviewBinary(), {
+					await assert.rejects(buildFuseview(), {
 						message: `SHA256SUMS lists fuseview-linux-amd64, but ${release}/fuseview-linux-amd64 answered HTTP 404`,
 					});
 				});
@@ -228,6 +231,7 @@ describe("build", () => {
 				});
 
 				it("builds instead", async () => {
+					await buildFuseview();
 					assert.equal(
 						await readFile(await fuseviewBinary(), "utf8"),
 						"built\n",
@@ -241,14 +245,14 @@ describe("build", () => {
 				});
 
 				it("refuses it, naming the mismatch", async () => {
-					await assert.rejects(fuseviewBinary(), {
+					await assert.rejects(buildFuseview(), {
 						// sha256("tampered\n"), then sha256("released\n")
 						message: `refusing ${release}/fuseview-linux-amd64: its SHA-256 is 92e78d0b032962f47792a9fa95fd981ef63e1e3ef074d536d6304c75eddbe29f, but SHA256SUMS says fdc935e6a3f33abdcfb4f5d7a335d408b2b988e7a5f8411d9f73349d1fab39be`,
 					});
 				});
 
 				it("leaves no binary and builds none in its place", async () => {
-					await fuseviewBinary().catch(() => {});
+					await buildFuseview().catch(() => {});
 					assert.deepEqual(
 						[await readdir(binDir()), await buildCount()],
 						[[], 0],
@@ -268,7 +272,7 @@ describe("build", () => {
 
 			it("says what failed", async () => {
 				const errors = mock.method(console, "error", () => {});
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.equal(
 					errors.mock.calls[0]?.arguments[0],
 					`cannot reach https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS: Error: getaddrinfo ENOTFOUND github.com; building the masking view instead`,
@@ -276,7 +280,7 @@ describe("build", () => {
 			});
 
 			it("builds instead", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.equal(await buildCount(), 1);
 			});
 		});
@@ -289,7 +293,7 @@ describe("build", () => {
 			});
 
 			it("builds instead", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.equal(await buildCount(), 1);
 			});
 		});
@@ -300,7 +304,7 @@ describe("build", () => {
 			});
 
 			it("builds without asking GitHub", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.deepEqual([asked, await buildCount()], [[], 1]);
 			});
 		});
@@ -311,7 +315,7 @@ describe("build", () => {
 			});
 
 			it("builds without asking GitHub", async () => {
-				await fuseviewBinary();
+				await buildFuseview();
 				assert.deepEqual([asked, await buildCount()], [[], 1]);
 			});
 		});
@@ -324,6 +328,7 @@ describe("build", () => {
 			});
 
 			it("removes the older builds and leaves another build's temporary file", async () => {
+				await buildFuseview();
 				const binary = await fuseviewBinary();
 				const names = await readdir(binDir());
 				assert.deepEqual(names.sort(), [
@@ -339,13 +344,13 @@ describe("build", () => {
 			});
 
 			it("rejects, saying the build failed", async () => {
-				await assert.rejects(fuseviewBinary(), {
+				await assert.rejects(buildFuseview(), {
 					message: "cannot build the masking view: go build exited 1",
 				});
 			});
 
 			it("leaves no binary for the next start to take as built", async () => {
-				await fuseviewBinary().catch(() => {});
+				await buildFuseview().catch(() => {});
 				assert.deepEqual(await readdir(binDir()), []);
 			});
 		});
@@ -356,9 +361,18 @@ describe("build", () => {
 			});
 
 			it("rejects, with why each way to get the view failed", async () => {
-				await assert.rejects(fuseviewBinary(), {
+				await assert.rejects(buildFuseview(), {
 					message: `cannot get the masking view: https://github.com/AugeoCorp/playpen/releases/download/${await fuseviewName()}/SHA256SUMS answered HTTP 404, and \`go\` cannot run (spawn go ENOENT). Masked projects need the fuseview release, published for linux/amd64, or Go 1.21 or newer on PATH`,
 				});
+			});
+		});
+	});
+
+	describe("fuseviewBinary()", () => {
+		describe("before a build", () => {
+			it("refuses rather than build, since only start builds", async () => {
+				await assert.rejects(fuseviewBinary(), /playpen start builds it/);
+				assert.equal(await buildCount(), 0);
 			});
 		});
 	});

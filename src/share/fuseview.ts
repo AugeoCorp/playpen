@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
 import { type CaptureResult, capture } from "../sh.ts";
 import { sleep } from "../time.ts";
-import { fuseviewBinary } from "./build.ts";
+import { buildFuseview, fuseviewBinary } from "./build.ts";
 import {
 	readViewRecord,
 	type View,
@@ -20,6 +20,16 @@ import {
 
 /** How long a view gets to unmount on SIGTERM, and then to die on SIGKILL. */
 const STOP_WINDOW_MS = 10_000;
+
+/**
+ * The first build can take minutes. Done by `playpen start` rather than the
+ * helper, which is detached and records itself only once its view serves: a
+ * start interrupted mid-build would leave a helper no later start could see,
+ * and a second one would take its view away as the VM boots.
+ */
+export async function prepareView(): Promise<void> {
+	await buildFuseview();
+}
 
 export async function startView(
 	sandbox: string,
