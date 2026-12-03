@@ -28,10 +28,7 @@ export function pickBase(
 }
 
 export async function findBase(hash = currentHash()): Promise<string | null> {
-	return pickBase(
-		(await lima.list()).map((i) => i.name),
-		hash,
-	);
+	return pickBase(await lima.names(), hash);
 }
 
 /** UTC, so two hosts in different timezones label the same bake the same way. */
@@ -75,16 +72,11 @@ export async function ensureBase(): Promise<{
 	instance: string;
 	built: boolean;
 }> {
-	const instances = await lima.list();
-	const found = pickBase(
-		instances.map((i) => i.name),
-		currentHash(),
-	);
+	const found = pickBase(await lima.names(), currentHash());
 	if (!found) return { instance: await buildBase(), built: true };
 
 	// A base should never be running, but a stray `limactl start` should not
 	// leave `start` unable to clone.
-	if (lima.isRunning(instances.find((i) => i.name === found) ?? null))
-		await lima.stop(found);
+	if (lima.isRunning(await lima.get(found))) await lima.stop(found);
 	return { instance: found, built: false };
 }

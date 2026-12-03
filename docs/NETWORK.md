@@ -218,6 +218,21 @@ finds the VM running with its view gone and unmounted, which can only happen
 while no helper watched, stops the VM and boots it fresh, since qemu holds the
 dead mount and no new view would reach the guest.
 
+**One sandbox's hung view must not stall another's commands.** Inspecting an
+instance stats its mounts' locations, so playpen asks Lima about one instance at
+a time, by name (`lima.get`), and lists names with `limactl list --quiet`, which
+inspects none; `list` reports a view that failed with no helper watching as
+`view hung` or `view exited` without asking Lima at all. Lima's own network
+reconcile, which `limactl start`, `stop`, `delete`, `clone` and `edit` all run,
+still inspects every instance. A hung view whose helper runs is ended within the
+probe timeout, which bounds that wait. One with no helper would block them for
+good, so `start`, `stop` and `remove` first probe every other sandbox's view
+that has no helper, and refuse, naming the stuck sandbox and the `playpen stop`
+that clears it. What is left: a view that hangs after that check, or a hung
+mount of a Lima instance playpen did not make, can still hold up a `limactl`
+call until it is dealt with; and a helper's own force stop, which kills qemu
+before the reconcile, can be left waiting in it, with its VM already gone.
+
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
 the VM, and re-reads it whenever it has been rewritten, logging the new entry
