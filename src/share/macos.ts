@@ -1,13 +1,16 @@
 import type { View } from "./view.ts";
 
-/** Nothing to ready: `startView` refuses. */
-export async function prepareView(): Promise<void> {}
+const UNSUPPORTED =
+	"masked paths are not supported on macOS yet; remove `masked` from the config to start";
+
+/** Refuses, so `start` stops before it deletes a sandbox it means to rebuild. */
+export async function prepareView(): Promise<void> {
+	throw new Error(UNSUPPORTED);
+}
 
 /** Where a macOS view goes; until then, a masked project does not start. */
 export async function startView(): Promise<View> {
-	throw new Error(
-		"masked paths are not supported on macOS yet; remove `masked` from the config to start",
-	);
+	throw new Error(UNSUPPORTED);
 }
 
 /** Nothing on macOS mounts a view, so none is ever running. */

@@ -59,6 +59,8 @@ let fenced = false;
 let viewBuilt: "before the fence" | "after the fence" | undefined;
 /** The masks of the view the fake says is running, if one is. */
 let viewMasks: string[] | undefined;
+/** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
+let viewUnpreparable: string | undefined;
 
 /** Every yes-or-no question put to the user, and the answer each one gets. */
 const asked: string[] = [];
@@ -80,6 +82,7 @@ mock.module("../share/platform.ts", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		async prepareView() {
+			if (viewUnpreparable !== undefined) throw new Error(viewUnpreparable);
 			viewBuilt = fenced ? "after the fence" : "before the fence";
 		},
 		liveView: async () =>
@@ -235,6 +238,7 @@ async function sandboxFor(
 	answer = false;
 	viewMasks = undefined;
 	viewBuilt = undefined;
+	viewUnpreparable = undefined;
 	t.after(async () => {
 		process.env.XDG_DATA_HOME = before.xdg;
 		process.env.LIMA_HOME = before.lima;
@@ -454,6 +458,19 @@ test("a stopped sandbox whose share moves says so", async (t) => {
 	);
 });
 
+test("a stopped sandbox whose masking view cannot be prepared keeps its lima.yaml, rather than being left half-edited", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	viewUnpreparable = "cannot build the masking view: go build exited 1";
+	const before = await limaYamlOf(sb);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message: "cannot build the masking view: go build exited 1",
+	});
+	assert.equal(await limaYamlOf(sb), before);
+	assert.deepEqual(calls, [], "the sandbox was started");
+});
+
 test("a stopped sandbox whose project loses its last mask has its share moved back to the project, with no rebuild", async (t) => {
 	const { sb, run } = await sandboxFor(t, NO_MASKS);
 	await stoppedSharing(sb, viewShareOf(sb));
@@ -555,6 +572,34 @@ test("a stopped sandbox whose template changed in more than its share is offered
 	]);
 });
 
+test("an accepted rebuild deletes nothing when the new sandbox's view cannot be prepared, so there is still a sandbox to start", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await madeWith(sb, { location: sb.cwd });
+	answer = true;
+	viewUnpreparable = "cannot build the masking view: go build exited 1";
+	calls.length = 0;
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message: "cannot build the masking view: go build exited 1",
+	});
+	assert.deepEqual(calls, [], "the old sandbox was touched");
+});
+
+test("a masked entry that cannot be honoured stops start, naming it and why, rather than sharing it", async (t) => {
+	const { run } = await sandboxFor(
+		t,
+		'export default { masked: ["secrets/*", "/home/x/.env", ".env"] };',
+	);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message:
+			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
+			"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs",
+	});
+	assert.deepEqual(calls, [], "the sandbox was started");
+});
+
 test("a running sandbox whose project gains its first mask keeps sharing the project itself until it restarts, with no rebuild offered", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await stoppedSharing(sb, { location: sb.cwd });
@@ -639,6 +684,24 @@ test("a running sandbox whose view masks other paths says the change takes a res
 	const { run } = await sandboxFor(t, BOTH);
 	await run();
 	viewMasks = [".env"];
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"`masked` changed; the running sandbox takes it after: playpen stop && playpen start",
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a running sandbox whose view masks other paths says the change takes a restart, though the config names a path twice", async (t) => {
+	const { run } = await sandboxFor(
+		t,
+		'export default { masked: ["node_modules", "node_modules"] };',
+	);
+	await run();
+	viewMasks = ["node_modules", ".env"];
 	const said = t.mock.method(console, "error", () => {});
 	await run();
 	const lines = said.mock.calls.map((c) => String(c.arguments[0]));

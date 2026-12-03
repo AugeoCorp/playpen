@@ -117,8 +117,11 @@ async function loadConfig(sb: Sandbox): Promise<{
 			`  ${CONFIG_FILE}: export default { masked: ["node_modules"] }`,
 		);
 	}
-	for (const bad of rejected) {
-		console.error(`warning: ignoring invalid \`masked\` entry: ${bad}`);
+	if (rejected.length > 0) {
+		throw new Error(
+			`cannot honour these \`masked\` entries, so the guest would read them: ${rejected.map((bad) => escapeUnshowable(JSON.stringify(bad))).join(", ")}\n` +
+				"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs",
+		);
 	}
 	for (const bad of rejectedMounts) {
 		console.error(`warning: ignoring invalid \`mounts\` entry: ${bad}`);
@@ -459,7 +462,11 @@ async function changedMounts(
 }
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && b.every((entry) => a.includes(entry));
+	const left = new Set(a);
+	const right = new Set(b);
+	return (
+		left.size === right.size && [...right].every((entry) => left.has(entry))
+	);
 }
 
 /**
@@ -636,6 +643,9 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			// Before the share moves, so a view that cannot be built leaves the
+			// instance as it was rather than half-edited.
+			if (template.masks.length > 0) await prepareView();
 			await moveProjectShare(sb, existing, template.masks);
 			await checkMasksInView(sb, existing, template.masks);
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
@@ -660,9 +670,13 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	if (!guard.ok) throw new Error(guard.reason ?? `refusing to mount ${sb.cwd}`);
 	if (guard.warning) console.error(`warning: ${guard.warning}`);
 
+	const current = template ?? (await renderTemplate(sb));
+	// Before the old sandbox goes, for the same reason: a view that cannot be
+	// built, or a host that has none, would leave nothing to start.
+	if (current.masks.length > 0) await prepareView();
+
 	if (rebuilding) await destroy(sb);
 
-	const current = template ?? (await renderTemplate(sb));
 	await writeTemplate(sb, current);
 
 	const base = await ensureBase();

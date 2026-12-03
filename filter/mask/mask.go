@@ -9,6 +9,7 @@ package mask
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -19,7 +20,7 @@ type Rules struct {
 }
 
 // New checks each entry where it comes in: it must name a path inside the
-// project other than the root.
+// project other than the root. An entry given twice is kept once.
 func New(entries []string) (Rules, error) {
 	clean := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -27,12 +28,14 @@ func New(entries []string) (Rules, error) {
 		if path.IsAbs(relative) || relative == "." || relative == ".." || strings.HasPrefix(relative, "../") {
 			return Rules{}, fmt.Errorf("masked entry %q is not a path inside the project", entry)
 		}
-		clean = append(clean, relative)
+		if !slices.Contains(clean, relative) {
+			clean = append(clean, relative)
+		}
 	}
 	return Rules{entries: clean}, nil
 }
 
-// Entries lists the masked entries, cleaned, in the order given.
+// Entries lists the masked entries, cleaned, each once, in the order given.
 func (r Rules) Entries() []string {
 	return r.entries
 }
