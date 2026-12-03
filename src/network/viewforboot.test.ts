@@ -14,6 +14,7 @@ function viewWith(masked: string[], name: string): View {
 	return {
 		path: "/data/share/project-0123abcd/mount",
 		masked,
+		version: 1,
 		alive: async () => true,
 		probe: async () => true,
 		kill: async () => {},

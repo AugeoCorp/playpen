@@ -15,7 +15,7 @@ const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
  * version, and the release workflow publishes each version once. Verify fails
  * a change to `filter/` that leaves it alone.
  */
-const FUSEVIEW_VERSION = 1;
+export const FUSEVIEW_VERSION = 1;
 
 /**
  * The one recipe for `fuseview`, a local build's and the release workflow's.

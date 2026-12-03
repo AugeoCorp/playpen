@@ -27,6 +27,7 @@ function fakeView(): View {
 	return {
 		path: viewPaths(SANDBOX).mount,
 		masked: [".env"],
+		version: 1,
 		alive: async () => alive,
 		probe: () => {
 			probes += 1;

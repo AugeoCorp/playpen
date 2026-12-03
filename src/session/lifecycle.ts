@@ -24,6 +24,7 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
+import { FUSEVIEW_VERSION } from "../share/build.ts";
 import { liveView, mountedView, prepareView } from "../share/platform.ts";
 import {
 	abandonView,
@@ -436,6 +437,19 @@ async function checkMasksInView(
 }
 
 /**
+ * A start that attaches to a running VM keeps the view it booted with, so one
+ * of another `FUSEVIEW_VERSION` runs on until the VM restarts. Never refuses:
+ * the view still masks. A record from before versions were kept says nothing.
+ */
+async function checkViewVersion(sb: Sandbox): Promise<void> {
+	const version = (await liveView(sb.sandbox))?.version;
+	if (version === undefined || version === FUSEVIEW_VERSION) return;
+	console.error(
+		"warning: this sandbox runs an older masking view; `playpen stop && playpen start` to pick up the new one",
+	);
+}
+
+/**
  * Lima boots an existing instance from its own stored lima.yaml, so edits to
  * the image definition or the project config do not reach it. Comparing
  * against the template written at creation catches both.
@@ -684,6 +698,7 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 			const instance = lost ? await stopWithoutView(sb, existing) : existing;
 			await moveProjectShare(sb, instance, template.masks);
 			await checkMasksInView(sb, instance, template.masks);
+			if (!boots) await checkViewVersion(sb);
 			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(instance, template.memory);
 			// In every other state, including a sandbox that is already up: a
