@@ -231,8 +231,11 @@ Content the host puts under an unmasked name, a secret moved out of a masked
 path included, is outside it. So is a VM that is already running when masks are
 added: they take effect at its next start, and `start` warns until then. A
 sandbox whose clone still shares the project directly is never booted with
-masks; `start` refuses and says to rebuild it. A `masked` entry that cannot be
-honoured stops `start` too, rather than being skipped.
+masks; `start` refuses and says to rebuild it, and the network helper refuses
+again from the lima.yaml Lima boots, so a VM that stops after `start` looked is
+not booted that way either. A `masked` entry that cannot be honoured, one with
+leading or trailing whitespace included, stops `start` too, rather than being
+skipped or trimmed.
 
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder
@@ -254,11 +257,12 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
-      reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `start` builds
-      `fuseview` from `filter/` on first use, before it spawns the helper, with
-      the `go` on PATH, into `<data>/share/bin/fuseview-<source hash>`. A
-      project with no masks shares the project directly, as before.
+      reattach, and stops it once the VM is gone; `start` names the masks in
+      `share.json` whenever the project has any, as it asks for a policy in
+      `policy.json`. `start` builds `fuseview` from `filter/` on first use,
+      before it spawns the helper, with the `go` on PATH, into
+      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
+      the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

@@ -62,6 +62,12 @@ test("rejects empty entries and the project itself", () => {
 	assert.equal(r.rejected.length, 4);
 });
 
+test("rejects leading or trailing whitespace rather than trimming it, since it is part of the name it masks", () => {
+	const r = validateMasks(["secret ", " .env", "\tsecrets\n", "node_modules"]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, ["secret ", " .env", "\tsecrets\n"]);
+});
+
 test("rejects non-strings rather than coercing them", () => {
 	const r = validateMasks([42, null, "node_modules"]);
 	assert.deepEqual(r.masked, ["node_modules"]);
