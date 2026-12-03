@@ -228,36 +228,34 @@ branch.
 
 ### 7. Masks the guest cannot read
 
-The contract: the guest never reads a masked path, whatever the host does at it.
-Content the host puts under an unmasked name, a secret moved out of a masked
-path included, is outside it. So is a VM that is already running when masks are
-added: they take effect at its next start, and `start` warns until then. A
-stopped sandbox whose clone still shares the project directly has its share
-moved onto the view first; one whose share was not moved is never booted with
-masks, and `start` refuses and says to rebuild it. The network helper refuses
-again from the lima.yaml Lima boots, so a VM that stops after `start` looked is
-not booted that way either. A `masked` entry that cannot be honoured, one with
-leading or trailing whitespace included, stops `start` too, rather than being
-skipped or trimmed.
-
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder
 whatever the host does to the file behind it. The view stays live and
 read-write, and `.env` stays a normal file on the host. The guest-side bind
 still goes over each placeholder, so the guest has a writable copy of its own.
 
+The rule: **the guest can only read or write a file whose current path is inside
+the project and not masked.**
+
+Masks added while a VM runs take effect at its next start, and `start` warns
+until then. A stopped sandbox whose clone still shares the project directly has
+its share moved onto the view first; one whose share was not moved is never
+booted with masks, and `start` refuses and says to rebuild it. The network
+helper refuses again from the lima.yaml Lima boots, so a VM that stops after
+`start` looked is not booted that way either. A `masked` entry that cannot be
+honoured, one with leading or trailing whitespace included, stops `start` too,
+rather than being skipped or trimmed.
+
 - [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
-      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It guards
-      exactly the paths listed in `masked`, by their current path. It resolves
-      every host path with `openat2` beneath the project and through no symlink,
-      and keys nodes by the path the guest walked. On every lookup, listing,
-      link read, attribute read or change, read and write it refuses a file that
-      now stands at or under a masked path, has left the project, or is no
-      longer at the name the guest reached it by, so the guest loses a file the
-      host moves or links into a masked path at once, even through a handle it
-      already holds. Reads, writes and attribute changes check before and after.
-      It answers statfs for placeholders (zeros crash qemu's 9p server).
-      Host-side `go test` mounts it; nothing VM-side yet.
+      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It checks
+      the rule on every lookup, listing, link read and attribute read or change,
+      and before and after every read and write, even through a handle the guest
+      already holds. It resolves every host path with `openat2` beneath the
+      project and through no symlink, keys nodes by the path the guest walked,
+      refuses the guest creating at a masked path, and refuses renaming,
+      linking, symlinking or removing at, under or above one. It answers statfs
+      for placeholders (zeros crash qemu's 9p server). Host-side `go test`
+      mounts it.
 - [x] `start` shares the view instead of the project, at the project's path in
       the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
@@ -280,11 +278,8 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       refuses the start, so a masked sandbox never boots sharing the project
       directly; a failed move off it warns and starts, still on the view, which
       then masks nothing. Whether the view runs is read from `lima.yaml` after
-      the move. Nor is it edited while an earlier helper for the sandbox runs: a
-      VM an interrupted `start` left booting reads `Stopped` though Lima may
-      already have read `lima.yaml`, so `start` first waits for that helper as
-      `bringUp` does (`settledFenceStatus`), then reads the VM again.
-- [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
+      the move.
+- [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
       and /proc, matching qemu's `-pidfile` to the instance, never from
       `limactl list`, which stats every mount's location, so a dead view reads
@@ -299,15 +294,15 @@ still goes over each placeholder, so the guest has a writable copy of its own.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 
-Outside the contract, known limits:
+What the rule means:
 
-- Anything the host copies, renames, moves or hard-links out of a masked path is
-  an ordinary file at its new name, files under a masked directory the host
-  moves away included. After `ln .env x` on the host the guest reads `x`, and
-  writing `x` writes the host's `.env`.
-- Masking a symlink hides the link only, not its target: list the target too.
-- Temporary files the host writes under other names, such as `sed -i`'s, are
-  readable while they exist.
+- Hard links keep their names: after `ln .env x` on the host the guest reads and
+  writes `x`.
+- Symlinked folders above an entry aren't followed, so list the real path.
+- Masking a symlink hides only the link: list the target too.
+- A deleted file follows its last name, as `/proc` reports it: with ` (deleted)`
+  on the end.
+- Files moved out of the project lose access.
 - A placeholder's type is the host entry's when the view mounts.
 
 ## Tests
