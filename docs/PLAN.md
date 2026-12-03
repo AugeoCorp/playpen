@@ -236,10 +236,12 @@ stays live and read-write, and `.env` stays a normal file on the host.
       macOS backend can reuse it; `cmd/fuseview` is the Linux view. It resolves
       every host path with `openat2` beneath the project and through no symlink,
       keys nodes by the path the guest walked, refuses any file that has stood
-      at a masked entry under any other name, rechecks a file on every attribute
-      read or change, read and write, refuses files that leave the project, and
-      answers statfs for placeholders (zeros crash qemu's 9p server). Host-side
-      `go test` mounts it; nothing VM-side yet.
+      at a masked entry under any other name, and anything beneath a directory
+      that has, wherever the host moves it, rechecks a file and the directories
+      above it on every lookup, listing, link read, attribute read or change,
+      read and write, refuses files that leave the project, and answers statfs
+      for placeholders (zeros crash qemu's 9p server). Host-side `go test`
+      mounts it; nothing VM-side yet.
 - [ ] `start` mounts the view and shares it instead of the project, and stops it
       with the VM. The interface is in `filter/cmd/fuseview/main.go`.
 - [ ] README: Requirements gains fuse3, and `masked` describes the view.
@@ -251,7 +253,8 @@ Known limits of the view, accepted for now:
   the host creates at a masked entry and moves elsewhere before the guest
   reaches anything is not refused there.
 - Only the entry itself is recorded, not files under a masked directory: a file
-  the host moves out of `secrets/` is readable at its new name.
+  the host moves out of `secrets/` is readable at its new name, though not while
+  `secrets/` holds it.
 - A placeholder's type is the host entry's when the view mounts.
 - Temporary files the host writes under other names, such as `sed -i`'s, are
   readable while they exist.
