@@ -763,7 +763,6 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
  * said once, whoever stopped it.
  */
 async function readyForLima(sb: Sandbox): Promise<void> {
-	await refuseWhileAnotherViewHangs(sb);
 	await stopOnFailedView(sb);
 	await sayWhyStopped(sb);
 	await writeStopReason(sb.sandbox, undefined);
@@ -775,36 +774,6 @@ async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 	if (reason === undefined) return false;
 	console.error(reason);
 	return true;
-}
-
-/**
- * Lima's network reconcile, which `limactl start`, `stop`, `delete`, `clone`
- * and `edit` run, inspects every instance (Lima 2.2.0,
- * `reconcile.Reconcile`), so a hung view blocks them for every sandbox. One
- * whose helper runs is ended by it within the probe timeout; one left with no
- * helper is named here, rather than waited on for good.
- */
-async function refuseWhileAnotherViewHangs(sb: Sandbox): Promise<void> {
-	const others = (await store.all()).filter((meta) => meta.name !== sb.sandbox);
-	const hung = (
-		await Promise.all(
-			others.map(async (meta) =>
-				(await unwatchedViewFailure(meta.name))?.failure === "hung"
-					? [meta]
-					: [],
-			),
-		)
-	).flat();
-	if (hung.length === 0) return;
-	throw new Error(
-		hung
-			.map(
-				(meta) =>
-					`the masking view of ${meta.name} stopped responding with no helper to stop it, and Lima waits on it for every sandbox\n` +
-					`  stop it first: cd ${meta.cwd} && playpen stop`,
-			)
-			.join("\n"),
-	);
 }
 
 /**
@@ -825,11 +794,8 @@ async function stopOnFailedView(sb: Sandbox): Promise<void> {
 	if (running) await lima.stop(sb.instance, true);
 }
 
-/**
- * A view still mounted with no live helper to watch it, if it has failed.
- * Changes nothing, so `list` can say so too.
- */
-export async function unwatchedViewFailure(
+/** A view still mounted with no live helper to watch it, if it has failed. */
+async function unwatchedViewFailure(
 	sandbox: string,
 ): Promise<{ view: View; failure: ViewFailure } | undefined> {
 	if ((await liveHelper(sandbox)) !== null) return undefined;

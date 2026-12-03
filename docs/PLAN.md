@@ -311,14 +311,9 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       before it asks Lima anything: it is abandoned as the helper would, and the
       VM force stopped, with its reason, if its qemu still runs. Until then the
       guest waits on it, and nothing leaks. A `start` that finds a running VM
-      whose view is gone stops it and boots it fresh. Lima is asked about one
-      instance at a time, and `list` names a failed unwatched view without
-      asking it, so one sandbox's hung view cannot stall another's; Lima's
-      network reconcile still inspects every instance, so `start`, `stop` and
-      `remove` refuse, naming the sandbox, while another's view hangs with no
-      helper. `doctor` warns when fusectl is not mounted. The helper's guest
-      commands run from `/`, so Lima's workdir lookup does not go through the
-      view.
+      whose view is gone stops it and boots it fresh. `doctor` warns when
+      fusectl is not mounted. The helper's guest commands run from `/`, so
+      Lima's workdir lookup does not go through the view.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

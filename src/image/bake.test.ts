@@ -18,7 +18,7 @@ mock.module("../lima/client.ts", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		isRunning: (i: { status: string } | null) => i?.status === "Running",
-		names: async () => [],
+		list: async () => [],
 		get: async (name: string) => (running ? { name, status: "Running" } : null),
 		async createAndStart(name: string) {
 			calls.push(`createAndStart ${name}`);

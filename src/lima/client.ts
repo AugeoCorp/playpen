@@ -49,43 +49,30 @@ function parseInstance(value: unknown): Instance | null {
 }
 
 /**
- * Every instance's name, from Lima's directory listing alone. `--quiet` lists
- * them without inspecting any, and inspecting one stats each of its mounts'
- * locations on the host, which a hung masking view blocks.
+ * `limactl list --format json` emits one JSON object per line, not an array,
+ * so this parses line-wise and skips anything unrecognizable rather than
+ * failing the whole listing over one odd row. Throws when limactl itself fails.
  */
-export async function names(): Promise<string[]> {
+export async function list(): Promise<Instance[]> {
 	const { stdout } = mustSucceed(
 		"limactl list",
-		await capture(LIMACTL, ["list", "--quiet"]),
+		await capture(LIMACTL, ["list", "--format", "json"]),
 	);
-	return stdout.split("\n").filter((line) => line.trim() !== "");
+	return stdout
+		.split("\n")
+		.filter((line) => line.trim() !== "")
+		.flatMap((line) => {
+			try {
+				const parsed = parseInstance(JSON.parse(line));
+				return parsed ? [parsed] : [];
+			} catch {
+				return [];
+			}
+		});
 }
 
-/**
- * Inspects only the instance named, so another instance's hung masking view
- * cannot block it. Lima exits non-zero for a name with no instance directory,
- * so that is checked first; one whose directory has no lima.yaml it still
- * reports, as Broken. Throws when limactl itself fails.
- */
 export async function get(name: string): Promise<Instance | null> {
-	if (!(await exists(join(limaHome(), name)))) return null;
-	const { stdout } = mustSucceed(
-		"limactl list",
-		await capture(LIMACTL, ["list", "--format", "json", name]),
-	);
-	return (
-		stdout
-			.split("\n")
-			.flatMap((line) => {
-				try {
-					const parsed = parseInstance(JSON.parse(line));
-					return parsed ? [parsed] : [];
-				} catch {
-					return [];
-				}
-			})
-			.find((instance) => instance.name === name) ?? null
-	);
+	return (await list()).find((i) => i.name === name) ?? null;
 }
 
 /**
