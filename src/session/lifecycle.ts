@@ -74,6 +74,11 @@ function projectMount(sb: Sandbox, viewed: boolean): ProjectMount {
 	return { location: viewPaths(sb.sandbox).mount, mountPoint: sb.cwd };
 }
 
+/** The project's entry in the clone's mounts, as `mountsFor` writes it. */
+function projectShare(sb: Sandbox, viewed: boolean) {
+	return { ...projectMount(sb, viewed), writable: true };
+}
+
 async function loadConfig(sb: Sandbox): Promise<{
 	memory: number | undefined;
 	masked: string[];
@@ -265,10 +270,6 @@ function mountsFor(
 	])}`;
 }
 
-function projectShare(sb: Sandbox, viewed: boolean) {
-	return { ...projectMount(sb, viewed), writable: true };
-}
-
 /**
  * The entry as Lima holds it, in whichever spacing: `mountsFor` writes compact
  * JSON, and `limactl edit` re-emits it with a space after each colon and
@@ -313,7 +314,7 @@ async function giveCloneItsMounts(
  * sandbox's template, and Lima reads it from lima.yaml only at boot. So a
  * stopped sandbox has it moved there, keeping its disk. In any other state,
  * Broken included, a guest may still be up on the share it booted with, so the
- * file is left alone until a restart, which `warnMasksNotInView` asks for.
+ * file is left alone until a restart, which `checkMasksInView` asks for.
  * A failed move onto the view refuses the start, so a masked sandbox never
  * boots sharing the project directly. A failed move off it only warns: the
  * view is still shared, and serves the project with nothing masked.
@@ -394,16 +395,26 @@ async function applyMasks(
 }
 
 /**
- * The view's masks are fixed while it runs, and a sandbox that is not stopped
- * keeps the share it booted with, so in both cases the guest can read a path
- * the config now masks until it restarts.
+ * Runs after `moveProjectShare`, so a stopped sandbox has had its share moved
+ * onto the view. One that still shares the project itself, with masks, is not
+ * booted: the guest would read its masked paths. One already running keeps
+ * going, since it keeps the share it booted with until it restarts, as does
+ * one whose view masks other paths, since the view's masks are fixed while it
+ * runs; both take the config at their next start.
  */
-async function warnMasksNotInView(
+async function checkMasksInView(
 	sb: Sandbox,
 	instance: lima.Instance,
 	masks: readonly string[],
 ): Promise<void> {
+	const running = lima.isRunning(instance);
 	if (masks.length > 0 && !(await sharesView(sb))) {
+		if (!running) {
+			throw new Error(
+				"this sandbox shares the project directly, so its masked paths would be readable\n" +
+					"  rebuild it: playpen remove --yes && playpen start",
+			);
+		}
 		console.error(
 			`warning: this sandbox shares the project directly, so the guest can read its masked paths`,
 		);
@@ -412,7 +423,7 @@ async function warnMasksNotInView(
 		);
 		return;
 	}
-	if (!lima.isRunning(instance)) return;
+	if (!running) return;
 	const view = await liveView(sb.sandbox);
 	if (view === undefined || sameSet(view.masked, masks)) return;
 	console.error(
@@ -488,27 +499,22 @@ async function outdatedBase(sb: Sandbox): Promise<string | null> {
  * the VM to find out.
  */
 async function historyOnVmDisk(sb: Sandbox): Promise<boolean> {
-	const yaml = await limaYaml(sb);
+	const yaml = await lima.readConfig(sb.instance);
 	return (
-		yaml !== null && !yaml.includes(JSON.stringify(history.hostDir(sb.sandbox)))
+		yaml !== undefined &&
+		!yaml.includes(JSON.stringify(history.hostDir(sb.sandbox)))
 	);
 }
 
 /**
- * Whether Lima shares the masking view rather than the project, from what it
- * was given when the clone was made. That, not the config, decides whether a
- * view runs: a VM sharing the view's mountpoint with no view on it would show
- * the guest an empty directory.
+ * Whether Lima shares the masking view as the project, from the clone's
+ * lima.yaml, where `moveProjectShare` keeps it. That, not the config, decides
+ * whether a view runs. The whole entry is matched, in either spacing, so a
+ * read-only mount that names the view's path does not count.
  */
 async function sharesView(sb: Sandbox): Promise<boolean> {
-	const yaml = await limaYaml(sb);
-	return yaml?.includes(JSON.stringify(viewPaths(sb.sandbox).mount)) ?? false;
-}
-
-async function limaYaml(sb: Sandbox): Promise<string | null> {
-	return readFile(join(limaHome(), sb.instance, "lima.yaml"), "utf8").catch(
-		() => null,
-	);
+	const yaml = await lima.readConfig(sb.instance);
+	return yaml !== undefined && entryPattern(projectShare(sb, true)).test(yaml);
 }
 
 const HISTORY_ON_VM_DISK = [
@@ -646,10 +652,10 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			await moveProjectShare(sb, existing, template.masks);
+			await checkMasksInView(sb, existing, template.masks);
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(existing, template.memory);
-			await moveProjectShare(sb, existing, template.masks);
-			await warnMasksNotInView(sb, existing, template.masks);
 			// In every other state, including a sandbox that is already up: a
 			// stopped VM is started, one that survived its helper gets another
 			// gatekeeper, and a running one has its policy rewritten, which is

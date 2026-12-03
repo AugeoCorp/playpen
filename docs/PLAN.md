@@ -230,7 +230,11 @@ branch.
 
 The contract: the guest never reads a masked path, whatever the host does at it.
 Content the host puts under an unmasked name, a secret moved out of a masked
-path included, is outside it.
+path included, is outside it. So is a VM that is already running when masks are
+added: they take effect at its next start, and `start` warns until then. A
+stopped sandbox whose clone still shares the project directly has its share
+moved onto the view first; one whose share was not moved is never booted with
+masks, and `start` refuses and says to rebuild it.
 
 Lima's 9p share is served from a FUSE view of the project, mounted on the host
 as the user, in which every masked path is an empty, read-only placeholder
@@ -261,12 +265,13 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       clone's `mounts`, `lima.rewriteConfig`: the one entry playpen wrote,
       matched exactly and replaced atomically, on playpen's own instances only.
       Only a sandbox Lima reports as `Stopped` is edited; in any other state,
-      Broken included, a guest may still be up on the old share, so it is told
-      to restart, and is warned meanwhile if the guest can read its masked
-      paths. A failed move onto the view refuses the start, so a masked sandbox
-      never boots sharing the project directly; a failed move off it warns and
-      starts, still on the view, which then masks nothing. Whether the view runs
-      is read from `lima.yaml` after the move.
+      Broken included, a guest may still be up on the old share, so it is not
+      edited: a running one whose guest can read its masked paths is warned and
+      told to restart, and any other is refused. A failed move onto the view
+      refuses the start, so a masked sandbox never boots sharing the project
+      directly; a failed move off it warns and starts, still on the view, which
+      then masks nothing. Whether the view runs is read from `lima.yaml` after
+      the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

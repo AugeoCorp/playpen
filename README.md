@@ -110,9 +110,12 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   catch.
 - A sandbox's project share moves onto the view when its project gains its first
   mask, and off it when it loses its last, at the VM's next boot and with no
-  rebuild: `playpen stop && playpen start` for one that is running. Until then
-  the guest can still read the newly masked paths, and `start` says so. A
-  different set of masked paths also takes effect at the next boot.
+  rebuild. A stopped sandbox whose share cannot be moved onto the view does not
+  start, since the guest would read its masked paths; `start` says to rebuild
+  it.
+- The one exception to the guard: masks added or changed while the VM runs take
+  effect at its next start, `playpen stop && playpen start`, and `start` warns
+  until then.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

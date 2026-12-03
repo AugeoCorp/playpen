@@ -107,6 +107,14 @@ export async function clone(source: string, target: string): Promise<void> {
 	);
 }
 
+/**
+ * The instance's own lima.yaml, which it boots from, or undefined when there is
+ * none to read.
+ */
+export async function readConfig(name: string): Promise<string | undefined> {
+	return readFile(configPath(name), "utf8").catch(() => undefined);
+}
+
 /** Takes effect when the instance next boots; Lima refuses a running one. */
 export async function setMemory(name: string, gib: number): Promise<void> {
 	assertOurs("edit", name);
@@ -131,7 +139,7 @@ export async function rewriteConfig(
 	what: string,
 ): Promise<void> {
 	assertOurs("edit", name);
-	const path = join(limaHome(), name, "lima.yaml");
+	const path = configPath(name);
 	const yaml = await readFile(path, "utf8");
 	const found = [...yaml.matchAll(pattern)].length;
 	if (found !== 1) {
@@ -141,6 +149,10 @@ export async function rewriteConfig(
 		path,
 		yaml.replace(pattern, () => replacement),
 	);
+}
+
+function configPath(name: string): string {
+	return join(limaHome(), name, "lima.yaml");
 }
 
 /**
