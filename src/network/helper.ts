@@ -183,27 +183,11 @@ export async function runHelper(
 	const reattach = state !== "stopped";
 	if (reattach) say(`${instance} is already fenced; reattaching`);
 
-	// Before the view, so a second `playpen start` that finds the VM stopped
-	// while this one mounts it waits for this helper rather than starting
-	// another beside it.
-	let record: HelperRecord = {
-		...(await self()),
-		ready: false,
-		egress: false,
-		policy: stamp,
-	};
-	const report = async (patch: Partial<HelperRecord>): Promise<void> => {
-		record = { ...record, ...patch };
-		await writeHelper(sandbox, record);
-	};
-	await report({});
-
 	let view: View | undefined;
 	try {
 		view = await viewForBoot(sandbox, instance, request, reattach);
 	} catch (err) {
 		say(err instanceof Error ? err.message : String(err));
-		await unlink(paths.helper).catch(() => {});
 		return 1;
 	}
 	const unsupervise =
@@ -220,7 +204,6 @@ export async function runHelper(
 		log: jsonLineAppender(paths.gatekeeperLog),
 	});
 	say(`gatekeeper listening on 127.0.0.1:${gatekeeper.port}`);
-	await report({ gatekeeperPort: gatekeeper.port });
 
 	const relay = socatListen(paths.egress, `TCP:127.0.0.1:${gatekeeper.port}`);
 
@@ -247,6 +230,19 @@ export async function runHelper(
 			{ stdio: "inherit" },
 		);
 	}
+
+	let record: HelperRecord = {
+		...(await self()),
+		gatekeeperPort: gatekeeper.port,
+		ready: false,
+		egress: false,
+		policy: stamp,
+	};
+	const report = async (patch: Partial<HelperRecord>): Promise<void> => {
+		record = { ...record, ...patch };
+		await writeHelper(sandbox, record);
+	};
+	await report({});
 
 	let stopping = false;
 	const teardown = async (vmGone: boolean): Promise<void> => {

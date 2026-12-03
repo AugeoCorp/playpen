@@ -80,17 +80,18 @@ export interface PlaypenConfig {
 	memory?: number;
 
 	/**
-	 * Project-relative paths, directories or files, the guest never reads,
-	 * whatever the host does at them: the project reaches the guest through a
-	 * view in which each one is an empty, read-only placeholder, which guest
-	 * root cannot see past. Over the placeholder the guest binds its own
-	 * writable copy on the VM disk, so host and guest keep separate contents
-	 * there, as they must for native modules and toolchain builds.
+	 * Project-relative paths, directories or files, that are simply not in the
+	 * mount: the guest can only read or write a file whose current path is
+	 * inside the project and not masked. The project reaches the guest through
+	 * a view in which each one is an empty, read-only placeholder. Over the
+	 * placeholder the guest binds its own writable copy on the VM disk, so host
+	 * and guest keep separate contents there, as they must for native modules
+	 * and toolchain builds.
 	 *
-	 * The guard is on the current path, not the content: what the host puts
-	 * under any unmasked name, or copies, moves or hard-links out of a masked
-	 * path, the guest can read. Masking a symlink hides the link, not its
-	 * target, so list the target too.
+	 * Hard links keep their names. Symlinked folders above an entry aren't
+	 * followed, so list the real path. Masking a symlink hides only the link.
+	 * A deleted file follows its last name, as /proc reports it, with
+	 * " (deleted)" on the end. Files moved out of the project lose access.
 	 *
 	 * Each placeholder, and the guest's copy over it, is a file if the host has
 	 * a file there when the VM starts and a directory otherwise, so create a
