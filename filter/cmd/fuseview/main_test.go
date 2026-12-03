@@ -11,12 +11,17 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 // fuseMagic is the file system type statfs(2) reports for a FUSE mount.
 const fuseMagic = 0x65735546
+
+// stopWindow is how long fuseview gets to exit after a signal before stop
+// kills it, as the helper does.
+const stopWindow = 10 * time.Second
 
 func TestFuseview(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "fuseview")
@@ -58,6 +63,20 @@ func TestFuseview(t *testing.T) {
 		}
 		expectUnmounted(t, mountpoint)
 		held.Close()
+	})
+
+	t.Run("exits 0 when it stops while another mount namespace has a copy of the view", func(t *testing.T) {
+		project := newProject(t, map[string]string{"readme": "public"})
+		mountpoint := t.TempDir()
+		running := startFuseview(t, binary, project, mountpoint, ".env")
+		copyInNewNamespace(t)
+
+		output, err := running.stop(syscall.SIGTERM)
+
+		if err != nil {
+			t.Errorf("fuseview exited with %v; it wrote: %s", err, output)
+		}
+		expectUnmounted(t, mountpoint)
 	})
 
 	t.Run("exits 2 without a project and a mountpoint", func(t *testing.T) {
@@ -106,15 +125,44 @@ func startFuseview(t *testing.T, binary string, arguments ...string) fuseview {
 	return running
 }
 
-// stop signals fuseview and waits for it to exit. It returns everything
-// fuseview wrote after ready.
+// stop signals fuseview and waits for it to exit, killing it once
+// stopWindow has passed. It returns everything fuseview wrote after ready.
 func (f fuseview) stop(signal syscall.Signal) (string, error) {
 	if err := f.command.Process.Signal(signal); err != nil {
 		return "", err
 	}
+	overdue := time.AfterFunc(stopWindow, func() { f.command.Process.Kill() })
+	defer overdue.Stop()
 	rest, _ := io.ReadAll(f.stdout)
 	err := f.command.Wait()
 	return string(rest) + f.stderr.String(), err
+}
+
+// copyInNewNamespace keeps a mount namespace made now, with its copy of every
+// mount, for the rest of the test, as bwrap does for the VM it starts once
+// the view is up. cat echoing a line back shows it runs in there.
+func copyInNewNamespace(t *testing.T) {
+	t.Helper()
+	copied := exec.Command("unshare", "--user", "--map-root-user", "--mount", "cat")
+	input, err := copied.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := copied.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copied.Start(); err != nil {
+		t.Skipf("skipped: unshare cannot run (%v), so no mount namespace can be made", err)
+	}
+	t.Cleanup(func() {
+		copied.Process.Kill()
+		copied.Wait()
+	})
+	io.WriteString(input, "copied\n")
+	if line, _ := bufio.NewReader(output).ReadString('\n'); line != "copied\n" {
+		t.Skip("skipped: unshare cannot make a mount namespace here")
+	}
 }
 
 func expectUnmounted(t *testing.T, mountpoint string) {
