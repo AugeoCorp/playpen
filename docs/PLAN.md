@@ -274,11 +274,9 @@ rather than being skipped or trimmed.
       Only a sandbox Lima reports as `Stopped` is edited; in any other state,
       Broken included, a guest may still be up on the old share, so it is not
       edited: a running one whose guest can read its masked paths is warned and
-      told to restart, and any other is refused. A failed move onto the view
-      refuses the start, so a masked sandbox never boots sharing the project
-      directly; a failed move off it warns and starts, still on the view, which
-      then masks nothing. Whether the view runs is read from `lima.yaml` after
-      the move.
+      told to restart, and any other is refused. A failed move refuses the
+      start, so a masked sandbox never boots sharing the project directly.
+      Whether the view runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

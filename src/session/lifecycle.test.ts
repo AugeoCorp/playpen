@@ -530,37 +530,6 @@ test("a stopped sandbox whose share cannot be moved onto the masking view is not
 	assert.ok(!calls.includes("start behind the gatekeeper"), calls.join("\n"));
 });
 
-test("a stopped sandbox whose share cannot be moved back to the project still starts, sharing its masking view with nothing masked", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	t.mock.method(console, "error", () => {});
-	await run();
-	assert.ok(calls.includes("start behind the gatekeeper"), calls.join("\n"));
-	assert.deepEqual(await viewRequested(sb), { project: sb.cwd, masked: [] });
-});
-
-test("a stopped sandbox whose share cannot be moved back to the project warns that it still shares its masking view", async (t) => {
-	const { sb, run } = await sandboxFor(t, NO_MASKS);
-	await stoppedSharing(sb, viewShareOf(sb));
-	await writeFile(
-		join(limaHome, sb.instance, "lima.yaml"),
-		`{"mounts": [${limaSpaced({ ...viewShareOf(sb), writable: true })}, ${limaSpaced({ ...viewShareOf(sb), writable: true })}]}\n`,
-		"utf8",
-	);
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
-	assert.match(
-		lines,
-		/^warning: could not share the project directly, so it stays shared through its masking view, with nothing masked: .* has 2 project share to move, expected 1\n {2}rebuild it to share the project directly: playpen remove --yes && playpen start$/m,
-	);
-});
-
 test("a stopped sandbox whose template changed in more than its share is offered a rebuild", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await stoppedSharing(sb, { location: sb.cwd });
