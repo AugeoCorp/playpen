@@ -152,7 +152,8 @@ Claude Code cloud container, the `cloud-vm-test` skill
 - A mask is a guarded path: the guest never reads a masked path, whatever the
   host does at it. That is the whole promise. Content the host puts under an
   unmasked name, a secret moved out of a masked path included, is not covered;
-  never claim more.
+  never claim more. Masks added while a VM runs take effect at its next start,
+  and a sandbox that would boot sharing a masked project directly is refused.
 - Project config runs on the host only via `loadTrustedConfig` in
   `src/session/trust.ts`. It executes a snapshot of the approved import graph,
   never the project file. Approvals live outside the mount.

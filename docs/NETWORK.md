@@ -165,8 +165,11 @@ when it starts, and bwrap copies the host's mounts as it makes the namespace --
 and stops it after the VM is gone. Killing the helper leaves the view running
 with the VM, like the inside socats, and a reattach adopts it; a reattach that
 finds it gone refuses, since qemu holds the dead mount, and says to restart the
-sandbox. A fresh boot first stops any view a killed helper left behind.
-`fuseview`'s own messages, and the first build of it, land in helper.log.
+sandbox. A fresh boot first stops any view a killed helper left behind, and
+lazily unmounts whatever a killed view left at the mountpoint. With no view
+asked for, a clone that shares the mountpoint anyway is refused rather than
+shown an empty directory. `fuseview`'s own messages, and the first build of it,
+land in helper.log.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches

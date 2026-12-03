@@ -9,8 +9,14 @@ import { attach } from "../sh.ts";
 /** The Go module the view is built from, in this checkout of playpen. */
 const FILTER_DIR = fileURLToPath(new URL("../../filter", import.meta.url));
 
+/**
+ * Only `filter/`'s own module, as `go.sum` pins it: a `go.work` above the
+ * checkout, or a `GOFLAGS` the user set, would otherwise change what is built.
+ */
+const MODULE_ONLY = { GOWORK: "off", GOFLAGS: "-mod=readonly" };
+
 /** A built binary's name; the hash is of the source it was built from. */
-const BUILT = /^fuseview-[0-9a-f]+$/;
+const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
 
 /**
  * The `fuseview` built from this checkout's `filter/`, building it on first
@@ -36,7 +42,7 @@ export async function fuseviewBinary(): Promise<string> {
 	const code = await attach(
 		"go",
 		["build", "-trimpath", "-buildvcs=false", "-o", temp, "./cmd/fuseview"],
-		{ cwd: FILTER_DIR },
+		{ cwd: FILTER_DIR, env: { ...process.env, ...MODULE_ONLY } },
 	).catch((err: unknown) => {
 		throw new Error(
 			`cannot build the masking view: ${err}; it needs \`go\` 1.21 or newer on PATH`,
@@ -83,7 +89,7 @@ async function removeOlderBuilds(dir: string, current: string): Promise<void> {
 	const names = await readdir(dir);
 	await Promise.all(
 		names
-			.filter((name) => BUILT.test(name) && name !== current)
+			.filter((name) => BUILT_BINARY.test(name) && name !== current)
 			.map((name) => unlink(join(dir, name)).catch(() => {})),
 	);
 }

@@ -5,7 +5,12 @@ import * as lima from "../lima/client.ts";
 import { self } from "../session/proc.ts";
 import { attach, capture } from "../sh.ts";
 import { liveView, startView } from "../share/platform.ts";
-import { readViewRequest, type View, type ViewRequest } from "../share/view.ts";
+import {
+	namesViewMount,
+	readViewRequest,
+	type View,
+	type ViewRequest,
+} from "../share/view.ts";
 import { sleep } from "../time.ts";
 import {
 	cliPath,
@@ -185,8 +190,7 @@ export async function runHelper(
 
 	let view: View | undefined;
 	try {
-		if (request !== undefined)
-			view = await viewForBoot(sandbox, request, reattach);
+		view = await viewForBoot(sandbox, instance, request, reattach);
 	} catch (err) {
 		say(err instanceof Error ? err.message : String(err));
 		return 1;
@@ -309,13 +313,25 @@ export async function runHelper(
  * when it starts. A reattach adopts the view the VM booted with: qemu holds
  * that mount, so a new one at the same place would never reach the guest. A
  * fresh boot first stops any view a killed helper left running, whose masks
- * may since have changed.
+ * may since have changed. With no view asked for, a clone that shares the
+ * mountpoint is refused rather than shown an empty directory.
  */
 export async function viewForBoot(
 	sandbox: string,
-	request: ViewRequest,
+	instance: string,
+	request: ViewRequest | undefined,
 	reattach: boolean,
-): Promise<View> {
+): Promise<View | undefined> {
+	if (request === undefined) {
+		const limaYaml = await lima.readConfig(instance);
+		if (limaYaml !== undefined && namesViewMount(limaYaml, sandbox)) {
+			throw new Error(
+				`${instance} shares the masking view's mountpoint, but no view was asked for, so the guest would see an empty directory\n` +
+					"  rebuild it: playpen remove --yes && playpen start",
+			);
+		}
+		return undefined;
+	}
 	const running = await liveView(sandbox);
 	if (reattach) {
 		if (running === undefined) {
