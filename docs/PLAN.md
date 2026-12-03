@@ -266,8 +266,10 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       `share.json` whenever the project has any, as it asks for a policy in
       `policy.json`. `start` builds `fuseview` from `filter/` on first use,
       before it spawns the helper, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
-      the project directly, as before.
+      `<data>/share/bin/fuseview-<source hash>`; only a start that boots the VM
+      builds it, before it stops or edits anything, and one that attaches to a
+      VM running on its view builds nothing. A project with no masks shares the
+      project directly, as before.
 - [x] Gaining the first mask or losing the last moves the project share in a
       stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
       of the template a mask changes. It is the same edit that fills in a
