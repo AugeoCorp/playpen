@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { rewriteConfig, sshThroughControl } from "./client.ts";
 
 /**
@@ -41,14 +41,21 @@ test("a comma or a colon is escaped, since socat splits addresses on both", () =
 	);
 });
 
-test("an instance playpen did not make has its lima.yaml left as it was", async (t) => {
+/** A temporary LIMA_HOME, restored and removed after the test. */
+async function limaHomeFor(t: TestContext): Promise<string> {
 	const home = await mkdtemp(join(tmpdir(), "playpen-client-"));
 	const before = process.env.LIMA_HOME;
 	process.env.LIMA_HOME = home;
 	t.after(async () => {
-		process.env.LIMA_HOME = before;
+		if (before === undefined) delete process.env.LIMA_HOME;
+		else process.env.LIMA_HOME = before;
 		await rm(home, { recursive: true, force: true });
 	});
+	return home;
+}
+
+test("an instance playpen did not make has its lima.yaml left as it was", async (t) => {
+	const home = await limaHomeFor(t);
 	const path = join(home, "default", "lima.yaml");
 	await mkdir(join(home, "default"));
 	await writeFile(path, '{"mounts": []}\n', "utf8");
@@ -60,13 +67,7 @@ test("an instance playpen did not make has its lima.yaml left as it was", async 
 });
 
 test("a lima.yaml with two matches is left as it was", async (t) => {
-	const home = await mkdtemp(join(tmpdir(), "playpen-client-"));
-	const before = process.env.LIMA_HOME;
-	process.env.LIMA_HOME = home;
-	t.after(async () => {
-		process.env.LIMA_HOME = before;
-		await rm(home, { recursive: true, force: true });
-	});
+	const home = await limaHomeFor(t);
 	const yaml = '{"mounts": [{"location": "/p"}, {"location": "/p"}]}\n';
 	const path = join(home, "playpen-project", "lima.yaml");
 	await mkdir(join(home, "playpen-project"));

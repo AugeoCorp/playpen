@@ -130,7 +130,8 @@ export async function setMemory(name: string, gib: number): Promise<void> {
  * mount flags put every directory at its own path in the guest, and `--set`
  * would need the paths interpolated into a yq expression, since Lima's yq has
  * env operations disabled. Replaced whole, so a reader holding the file never
- * sees it half-written.
+ * sees it half-written. `pattern` must be global, since `matchAll` throws on
+ * one that is not.
  */
 export async function rewriteConfig(
 	name: string,
