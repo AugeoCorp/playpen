@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	realpath,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { rewriteConfig, sshThroughControl } from "./client.ts";
+import { rewriteConfig, sshPort, sshThroughControl, stop } from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -82,4 +92,88 @@ test("a lima.yaml with two matches is left as it was", async (t) => {
 		/has 2 project share to move, expected 1/,
 	);
 	assert.equal(await readFile(path, "utf8"), yaml);
+});
+
+const INSTANCE = "playpen-api-ab12";
+
+test("the ssh port is read from the ssh.config Lima writes on start", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		[
+			"Host lima-playpen-api-ab12",
+			'  IdentityFile "/home/ana/.lima/_config/user"',
+			"  User ana",
+			"  Hostname 127.0.0.1",
+			"  Port 35265",
+			"",
+		].join("\n"),
+	);
+	assert.equal(await sshPort(INSTANCE), 35265);
+});
+
+test("an ssh.config with no port is refused, naming the file, rather than read as port 0", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		"Host lima-playpen-api-ab12\n  Hostname 127.0.0.1\n",
+	);
+	await assert.rejects(
+		sshPort(INSTANCE),
+		/no Port in .*playpen-api-ab12\/ssh\.config/,
+	);
+});
+
+/**
+ * A `limactl` on PATH that runs `script` and logs its arguments, one call per
+ * line, to the file returned; PATH is restored after the test.
+ */
+async function fakeLimactl(t: TestContext, script: string): Promise<string> {
+	const bin = await mkdtemp(join(tmpdir(), "playpen-limactl-"));
+	const path = process.env.PATH;
+	t.after(async () => {
+		process.env.PATH = path;
+		await rm(bin, { recursive: true, force: true });
+	});
+	const log = join(bin, "limactl.log");
+	await writeFile(
+		join(bin, "limactl"),
+		`#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${script}`,
+	);
+	await chmod(join(bin, "limactl"), 0o755);
+	process.env.PATH = `${bin}:${path}`;
+	return log;
+}
+
+/** A process that reads, in /proc, as the qemu Lima started for `instance`. */
+async function qemuOf(
+	t: TestContext,
+	home: string,
+	instance: string,
+): Promise<ReturnType<typeof spawn>> {
+	const pidFile = join(await realpath(home), instance, "qemu.pid");
+	const qemu = spawn(
+		process.execPath,
+		["-e", "setInterval(() => {}, 60_000)", "--", "-pidfile", pidFile],
+		{ argv0: "qemu-system-x86_64", stdio: "ignore" },
+	);
+	t.after(() => qemu.kill("SIGKILL"));
+	await once(qemu, "spawn");
+	await writeFile(pidFile, `${qemu.pid}\n`);
+	return qemu;
+}
+
+test("a force stop that leaves qemu running, as Lima's does when it cannot inspect the instance, kills it", {
+	timeout: 15_000,
+}, async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	const log = await fakeLimactl(t, "exit 0");
+	const qemu = await qemuOf(t, home, INSTANCE);
+	const exited = once(qemu, "exit");
+	await stop(INSTANCE, true);
+	assert.equal(await readFile(log, "utf8"), `stop -f ${INSTANCE}\n`);
+	assert.deepEqual(await exited, [null, "SIGKILL"]);
 });

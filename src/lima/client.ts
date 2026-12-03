@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { limaHome } from "../config.ts";
 import { exists, writeAtomic } from "../fs.ts";
-import { fencePaths } from "../network/fence.ts";
+import { fencePaths, qemuPid } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
 import {
 	INSTANCE_PREFIX,
@@ -18,6 +18,7 @@ import {
 	feed,
 	mustSucceed,
 } from "../sh.ts";
+import { sleep } from "../time.ts";
 
 /** Subset of `limactl list --format json` we rely on. */
 export interface Instance {
@@ -115,6 +116,22 @@ export async function readConfig(name: string): Promise<string | undefined> {
 	return readFile(configPath(name), "utf8").catch(() => undefined);
 }
 
+/**
+ * The port Lima forwards to the guest's ssh, reassigned on every start, so
+ * read once the instance is up. From the `ssh.config` Lima (2.2.0) writes on
+ * each start rather than `limactl list`, which stats every mount's location
+ * and so fails on a dead masking view and blocks on a hung one.
+ */
+export async function sshPort(name: string): Promise<number> {
+	const path = join(limaHome(), name, "ssh.config");
+	const config = await readFile(path, "utf8");
+	const port = Number(/^\s*Port (\d+)$/m.exec(config)?.[1]);
+	if (!Number.isInteger(port) || port <= 0) {
+		throw new Error(`cannot read the ssh port of ${name}: no Port in ${path}`);
+	}
+	return port;
+}
+
 /** Takes effect when the instance next boots; Lima refuses a running one. */
 export async function setMemory(name: string, gib: number): Promise<void> {
 	assertOurs("edit", name);
@@ -169,10 +186,37 @@ function assertOurs(operation: string, name: string): void {
 	}
 }
 
+/** How long a qemu gets to go after the SIGKILL a force stop sends it. */
+const KILL_WINDOW_MS = 10_000;
+
+/**
+ * A force stop is checked: `limactl stop -f` exits 0 having killed nothing
+ * when it cannot inspect the instance, such as one with a dead masking view
+ * still at a mount's location. So a qemu still running after it, by its pid
+ * file and /proc, is killed here and waited for.
+ */
 export async function stop(name: string, force = false): Promise<void> {
 	assertOurs("stop", name);
 	const args = force ? ["stop", "-f", name] : ["stop", name];
 	mustSucceed("limactl stop", await capture(LIMACTL, args));
+	if (force) await killQemu(name);
+}
+
+async function killQemu(name: string): Promise<void> {
+	const pid = await qemuPid(name);
+	if (pid === null) return;
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+		throw err;
+	}
+	const deadline = Date.now() + KILL_WINDOW_MS;
+	while ((await qemuPid(name)) === pid) {
+		if (Date.now() > deadline)
+			throw new Error(`qemu (pid ${pid}) of ${name} survived SIGKILL`);
+		await sleep(100);
+	}
 }
 
 export async function remove(name: string): Promise<void> {
