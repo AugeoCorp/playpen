@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -278,6 +279,52 @@ func TestView(t *testing.T) {
 			}
 		})
 
+		t.Run("refuses a hard link of a symlink at a missing directory above a masked entry", func(t *testing.T) {
+			project := newProject(t, map[string]string{"readme": "public"})
+			elsewhere := t.TempDir()
+			view := mountView(t, project, "config/.env")
+			if err := os.Symlink(elsewhere, filepath.Join(view, "link")); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Link(filepath.Join(view, "link"), filepath.Join(view, "config")); err == nil {
+				t.Error("the link was made, so the host's next write to config/.env would land outside the project")
+			}
+		})
+
+		removals := []struct {
+			name  string
+			setup func(t *testing.T, project string)
+		}{
+			{"an empty directory", func(t *testing.T, project string) {
+				if err := os.Mkdir(filepath.Join(project, "config"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"a host symlink", func(t *testing.T, project string) {
+				if err := os.Mkdir(filepath.Join(project, "settings"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("settings", filepath.Join(project, "config")); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		}
+		for _, removal := range removals {
+			t.Run("refuses removing "+removal.name+" above a masked entry", func(t *testing.T) {
+				project := newProject(t, map[string]string{"readme": "public"})
+				removal.setup(t, project)
+				view := mountView(t, project, "config/.env")
+
+				if err := os.Remove(filepath.Join(view, "config")); err == nil {
+					t.Error("the removal was allowed")
+				}
+				if _, err := os.Lstat(filepath.Join(project, "config")); err != nil {
+					t.Errorf("the host's config is gone (%v)", err)
+				}
+			})
+		}
+
 		t.Run("resolves a guest symlink to a masked entry to its placeholder", func(t *testing.T) {
 			project := newProject(t, map[string]string{".env": secret})
 			view := mountView(t, project, ".env")
@@ -314,6 +361,92 @@ func TestView(t *testing.T) {
 			expectRefused(t, filepath.Join(view, ".env.local"))
 		})
 
+		// Each route touches the placeholder once the host has put a new file
+		// at the entry, then the host moves the file on.
+		touches := []struct {
+			name  string
+			touch func(view string, held *os.File) error
+		}{
+			{"looked up its placeholder", func(view string, held *os.File) error {
+				_, err := os.Lstat(filepath.Join(view, ".env"))
+				return err
+			}},
+			{"read its open placeholder", func(view string, held *os.File) error {
+				_, err := held.ReadAt(make([]byte, 64), 0)
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}},
+			{"stat its open placeholder", func(view string, held *os.File) error {
+				var attributes unix.Statx_t
+				return unix.Statx(int(held.Fd()), "", unix.AT_EMPTY_PATH|unix.AT_STATX_FORCE_SYNC, unix.STATX_SIZE, &attributes)
+			}},
+			{"asked statfs of its open placeholder", func(view string, held *os.File) error {
+				var answer unix.Statfs_t
+				return unix.Fstatfs(int(held.Fd()), &answer)
+			}},
+			{"opened its open placeholder again", func(view string, held *os.File) error {
+				reopened, err := os.Open(descriptorPath(int(held.Fd())))
+				if err == nil {
+					reopened.Close()
+				}
+				return err
+			}},
+			{"listed the directory that holds it", func(view string, held *os.File) error {
+				_, err := os.ReadDir(view)
+				return err
+			}},
+		}
+		for _, touch := range touches {
+			t.Run("refuses one the host put there after the mount once the guest "+touch.name, func(t *testing.T) {
+				project := newProject(t, map[string]string{".env": "stale"})
+				view := mountView(t, project, ".env")
+				held := openView(t, filepath.Join(view, ".env"), os.O_RDONLY)
+				hostWrite(t, project, ".env.new", secret)
+				hostRename(t, project, ".env.new", ".env")
+
+				if err := touch.touch(view, held); err != nil {
+					t.Fatal(err)
+				}
+				hostRename(t, project, ".env", "stash")
+
+				expectRefused(t, filepath.Join(view, "stash"))
+			})
+		}
+
+		directoryTouches := []struct {
+			name  string
+			touch func(held *os.File) error
+		}{
+			{"listed its open placeholder directory", func(held *os.File) error {
+				_, err := held.Readdirnames(-1)
+				return err
+			}},
+			{"looked up a name in its open placeholder directory", func(held *os.File) error {
+				var attributes unix.Stat_t
+				if err := unix.Fstatat(int(held.Fd()), "key", &attributes, 0); !errors.Is(err, unix.ENOENT) {
+					return err
+				}
+				return nil
+			}},
+		}
+		for _, touch := range directoryTouches {
+			t.Run("refuses one the host put there after the mount once the guest "+touch.name, func(t *testing.T) {
+				project := newProject(t, map[string]string{"readme": "public"})
+				view := mountView(t, project, ".env")
+				held := openView(t, filepath.Join(view, ".env"), os.O_RDONLY)
+				hostWrite(t, project, ".env", secret)
+
+				if err := touch.touch(held); err != nil {
+					t.Fatal(err)
+				}
+				hostRename(t, project, ".env", "stash")
+
+				expectRefused(t, filepath.Join(view, "stash"))
+			})
+		}
+
 		t.Run("refuses stat and changes through a name the guest looked up before the host linked it there", func(t *testing.T) {
 			project := newProject(t, map[string]string{".env": secret, "foo": "public"})
 			view := mountView(t, project, ".env")
@@ -347,16 +480,22 @@ func TestView(t *testing.T) {
 	})
 
 	t.Run("open files", func(t *testing.T) {
-		t.Run("stop reading once the host renames them onto a masked entry", func(t *testing.T) {
+		t.Run("stop reading once the host renames them onto a masked entry, and after it moves them on", func(t *testing.T) {
 			project := newProject(t, map[string]string{"draft": "public"})
 			view := mountView(t, project, ".env")
 			open := openView(t, filepath.Join(view, "draft"), os.O_RDONLY)
 
 			hostRename(t, project, "draft", ".env")
+			hostWrite(t, project, ".env", secret)
 
 			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
 				t.Errorf("read %d bytes after the rename, want it refused (error: %v)", count, err)
 			}
+			hostRename(t, project, ".env", "stash")
+			if count, err := open.ReadAt(make([]byte, 64), 0); err == nil || count > 0 {
+				t.Errorf("read %d bytes after the host moved it on to stash, want it refused (error: %v)", count, err)
+			}
+			expectRefused(t, filepath.Join(view, "stash"))
 		})
 
 		t.Run("stop reading once the host moves them into a masked directory", func(t *testing.T) {

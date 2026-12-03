@@ -116,7 +116,7 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 		'  store="/var/lib/playpen/masks/$rel"',
 		'  mkdir -p "$store"',
 		'  chown "$owner" "$store"',
-		// Creates an empty directory on the host share when the path is absent; a bind mount needs a target.
+		// The view already holds a placeholder here, so this changes nothing on the host.
 		'  mkdir -p "$target"',
 		'  if ! mountpoint -q "$target"; then',
 		'    mount --bind "$store" "$target"',
