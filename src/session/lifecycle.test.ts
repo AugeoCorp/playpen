@@ -700,8 +700,12 @@ test("a running sandbox whose view masks the same paths says nothing of a restar
 	assert.doesNotMatch(lines, /takes it after/);
 });
 
-test("a masked sandbox builds its view before its network helper starts, so no helper is left building", async (t) => {
+test("a stopped masked sandbox builds its view before its network helper starts, so no helper is left building", async (t) => {
 	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	status = "Stopped";
+	fenced = false;
+	viewBuilt = undefined;
 	await run();
 	assert.equal(viewBuilt, "before the fence");
 });
@@ -735,7 +739,7 @@ test("a sandbox with no masks builds no view", async (t) => {
 const MASKED_SIXTEEN =
 	'export default { memory: 16, masked: ["node_modules"] };';
 
-test("a new masked sandbox with a memory asks for its view, though setting the memory respaced Lima's mounts", async (t) => {
+test("a new masked sandbox with a memory asks for its view", async (t) => {
 	const { sb, run } = await sandboxFor(t, MASKED_SIXTEEN);
 	await run();
 	assert.deepEqual(await viewRequested(sb), {
