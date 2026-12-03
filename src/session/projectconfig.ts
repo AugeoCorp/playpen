@@ -202,15 +202,18 @@ function lenientList<T>(entry: z.ZodType<T>) {
  * paths. Surrounding whitespace is refused, not trimmed: it is part of a file
  * name, so `"secret "` trimmed would mask `secret` and leave `secret ` readable.
  * An entry not in normal form, such as `./.env` or `config/../.env`, is
- * refused rather than cleaned, so each entry is the path it masks.
+ * refused rather than cleaned, so each entry is the path it masks. One
+ * trailing `/` marks a directory, as in `.gitignore`, and is dropped: it names
+ * the same path.
  */
 const maskEntry = z
 	.string()
 	.refine((entry) => entry === entry.trim())
 	.refine((entry) => !entry.startsWith("/"))
-	.refine((entry) => entry === normalize(entry) && !entry.endsWith("/"))
+	.transform((entry) => entry.replace(/\/$/, ""))
+	.refine((path) => path === normalize(path) && !path.endsWith("/"))
 	.refine(
-		(entry) => entry !== "." && !entry.startsWith("..") && !entry.includes("*"),
+		(path) => path !== "." && !path.startsWith("..") && !path.includes("*"),
 	);
 
 /**
