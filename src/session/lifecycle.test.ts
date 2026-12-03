@@ -544,7 +544,7 @@ test("a stopped sandbox whose template changed in more than its share is offered
 test("an accepted rebuild deletes nothing when the new sandbox's view cannot be prepared, so there is still a sandbox to start", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
-	await madeWith(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
 	answer = true;
 	viewUnpreparable = "cannot build the masking view: go build exited 1";
 	calls.length = 0;
