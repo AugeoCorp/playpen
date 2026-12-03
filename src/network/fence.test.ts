@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
 	mkdir,
@@ -13,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { self } from "../session/proc.ts";
+import { fakeQemu } from "../testing/fakeqemu.ts";
 import {
 	classifyFence,
 	fencePaths,
@@ -423,22 +423,6 @@ async function limaHome(t: TestContext): Promise<string> {
 	});
 	await mkdir(join(home, INSTANCE));
 	return join(await realpath(home), INSTANCE, "qemu.pid");
-}
-
-/** A process whose argv reads as a qemu Lima started with `pidFile`, as /proc shows it. */
-async function fakeQemu(
-	t: TestContext,
-	pidFile: string,
-): Promise<ChildProcess & { pid: number }> {
-	const child = spawn(
-		process.execPath,
-		["-e", "setInterval(() => {}, 60_000)", "--", "-pidfile", pidFile],
-		{ argv0: "qemu-system-x86_64", stdio: "ignore" },
-	);
-	t.after(() => child.kill("SIGKILL"));
-	await once(child, "spawn");
-	assert.ok(child.pid !== undefined);
-	return child as ChildProcess & { pid: number };
 }
 
 test("the VM reads as running while the qemu its pid file names runs, with no lima.yaml or mount to inspect", async (t) => {

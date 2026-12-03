@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
 	chmod,
@@ -13,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { fakeQemu } from "../testing/fakeqemu.ts";
 import { rewriteConfig, sshPort, sshThroughControl, stop } from "./client.ts";
 
 /**
@@ -147,31 +147,15 @@ async function fakeLimactl(t: TestContext, script: string): Promise<string> {
 	return log;
 }
 
-/** A process that reads, in /proc, as the qemu Lima started for `instance`. */
-async function qemuOf(
-	t: TestContext,
-	home: string,
-	instance: string,
-): Promise<ReturnType<typeof spawn>> {
-	const pidFile = join(await realpath(home), instance, "qemu.pid");
-	const qemu = spawn(
-		process.execPath,
-		["-e", "setInterval(() => {}, 60_000)", "--", "-pidfile", pidFile],
-		{ argv0: "qemu-system-x86_64", stdio: "ignore" },
-	);
-	t.after(() => qemu.kill("SIGKILL"));
-	await once(qemu, "spawn");
-	await writeFile(pidFile, `${qemu.pid}\n`);
-	return qemu;
-}
-
 test("a force stop that leaves qemu running, as Lima's does when it cannot inspect the instance, kills it", {
 	timeout: 15_000,
 }, async (t) => {
 	const home = await limaHomeFor(t);
 	await mkdir(join(home, INSTANCE));
 	const log = await fakeLimactl(t, "exit 0");
-	const qemu = await qemuOf(t, home, INSTANCE);
+	const pidFile = join(await realpath(home), INSTANCE, "qemu.pid");
+	const qemu = await fakeQemu(t, pidFile);
+	await writeFile(pidFile, `${qemu.pid}\n`);
 	const exited = once(qemu, "exit");
 	await stop(INSTANCE, true);
 	assert.equal(await readFile(log, "utf8"), `stop -f ${INSTANCE}\n`);
