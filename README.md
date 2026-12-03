@@ -91,7 +91,7 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 | Key       | Type                                                                                                                                                   | Effect                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `memory`  | `number`                                                                                                                                               | The sandbox's memory in GiB. Default 8.                                                                                             |
-| `masked`  | `string[]`                                                                                                                                             | Project-relative dirs or files the guest never reads; it gets its own writable copy there                                           |
+| `masked`  | `string[]`                                                                                                                                             | Project-relative paths the guest never reads, guarded by path, not content; it gets its own writable copy at each                   |
 | `mounts`  | `string[]`                                                                                                                                             | Host dirs mounted read-only at the same path in the guest, each approved separately                                                 |
 | `setup`   | `string[]`                                                                                                                                             | Shell commands run in the guest, after masks, in order                                                                              |
 | `network` | `{ allow?: string[]; mode?: "enforce" \| "log"; ports?: (number \| { host: number; guest: number })[]; secrets?: { env: string; hosts: string[] }[] }` | Hosts this project may reach, on top of the ones playpen ships, host ports it sees at its own `localhost`, and credentials it names |
@@ -101,20 +101,30 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   running says so and waits for `playpen stop && playpen start`. Taking the key
   out leaves the memory where it was. A value that is not a whole number above
   zero stops the config loading rather than being skipped.
-- `masked` paths are guarded: the guest never reads one, whatever the host does
-  at it. The project reaches the guest through a view, run on the host, in which
-  each masked path is an empty, read-only placeholder that guest root cannot see
-  past: a file if the host has a file there when the VM starts, a directory
-  otherwise. Create a masked file on the host before starting.
+- `masked` paths are guarded by their current path: the guest never reads what
+  stands at a masked path, whatever the host does at it. The project reaches the
+  guest through a view, run on the host, in which each masked path is an empty,
+  read-only placeholder that guest root cannot see past: a file if the host has
+  a file there when the VM starts, a directory otherwise. Create a masked file
+  on the host before starting.
 - Over each placeholder the guest binds its own writable copy, a file or a
   directory to match. It starts empty, lives on the VM's disk rather than the
   slow 9p share, and survives stop and start. Host and guest keep separate
   contents there: a `node_modules` built for each platform, or the guest's own
   `.env`.
-- The guard is on the path, not the content. A secret the host writes under any
-  other name, or moves out of a masked path, is shared like the rest of the
-  project. `docs/PLAN.md` (section 7) lists the narrow cases the view does not
-  catch.
+- A file the host moves or links into a masked path is gone from the guest at
+  once, even one the guest already has open, and so is a file the host moves out
+  of the project.
+- The guard is on the path, not the content. Whatever the host copies, renames,
+  moves or hard-links out of a masked path is an ordinary file at its new name,
+  and so is everything under a masked directory the host moves away: after
+  `ln .env x` on the host the guest reads `x`, and writing `x` writes the host's
+  `.env`. A secret the host writes under any other name is shared like the rest
+  of the project.
+- Masking a symlink hides the link only, not what it points to: list the target
+  in `masked` too.
+- `docs/PLAN.md` (section 7) lists the other known limits, such as the temporary
+  file `sed -i` writes under another name while it edits a masked file.
 - A sandbox's project share moves onto the view when its project gains its first
   mask, and off it when it loses its last, at the VM's next boot and with no
   rebuild. A stopped sandbox whose share cannot be moved onto the view does not
