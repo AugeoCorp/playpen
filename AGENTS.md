@@ -143,6 +143,9 @@ runtime string, which `--rewriteRelativeImportExtensions` does not touch, so it
 still asks for `.ts` after compilation. Run that file on a Node with type
 stripping.
 
+Tests sit beside the file they test. Helpers shared between test files live in
+`src/testing/`, outside the `*.test.ts` glob.
+
 Anything touching a real VM is verified by hand with `playpen start`. In a
 Claude Code cloud container, the `cloud-vm-test` skill
 (`.claude/skills/cloud-vm-test/`) sets that up.
