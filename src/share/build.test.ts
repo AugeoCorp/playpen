@@ -2,56 +2,58 @@ import assert from "node:assert/strict";
 import {
 	chmod,
 	mkdir,
-	mkdtemp,
 	readdir,
 	readFile,
 	rename,
-	rm,
 	writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
 import { buildFuseview, fuseviewBinary, sourceHash } from "./build.ts";
 
 /**
- * A `go` that records each build and writes the `-o` file, or fails when the
- * test says so, so no test needs a Go toolchain or the network.
+ * A `go` that records each build and writes the `-o` file, or, when the test
+ * says so, fails partway through writing it, so no test needs a Go toolchain
+ * or the network.
  */
 const FAKE_GO = `#!/bin/sh
 echo "$PWD $*" >> "$FAKE_GO_LOG"
 echo "GOWORK=$GOWORK GOFLAGS=$GOFLAGS" > "$FAKE_GO_LOG.env"
-[ "$FAKE_GO_FAILS" = 1 ] && exit 1
 while [ "$1" != -o ]; do shift; done
+if [ "$FAKE_GO_FAILS" = 1 ]; then echo partial > "$2"; exit 1; fi
 echo built > "$2"
 `;
 
 describe("build", () => {
+	let home: TempDataHome;
 	let root: string;
 	let builds: string;
-	const saved = {
-		path: process.env.PATH,
-		xdg: process.env.XDG_DATA_HOME,
-	};
+	const savedPath = process.env.PATH;
 
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "playpen-build-"));
+		home = await tempDataHome();
+		root = home.root;
+	});
+
+	beforeEach(async () => {
 		await mkdir(join(root, "fake"));
 		await writeFile(join(root, "fake", "go"), FAKE_GO);
 		await chmod(join(root, "fake", "go"), 0o755);
 		builds = join(root, "builds.log");
-		process.env.PATH = `${join(root, "fake")}:${saved.path}`;
-		process.env.XDG_DATA_HOME = join(root, "data");
+		process.env.PATH = `${join(root, "fake")}:${savedPath}`;
 		process.env.FAKE_GO_LOG = builds;
 		process.env.FAKE_GO_FAILS = "0";
+	});
+
+	beforeEach(() => {
 		mock.method(console, "error", () => {});
 	});
 
 	afterEach(async () => {
-		process.env.PATH = saved.path;
-		process.env.XDG_DATA_HOME = saved.xdg;
+		process.env.PATH = savedPath;
 		mock.restoreAll();
-		await rm(root, { recursive: true, force: true });
+		await home.remove();
 	});
 
 	/** Assigning `undefined` to `process.env` stores the string "undefined". */

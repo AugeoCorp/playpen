@@ -1,24 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
 import { readViewRequest, viewPaths, writeViewRequest } from "./view.ts";
 
 const SANDBOX = "project-0123abcd";
 
 describe("view", () => {
-	let root: string;
-	const saved = process.env.XDG_DATA_HOME;
+	let home: TempDataHome;
 
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "playpen-view-"));
-		process.env.XDG_DATA_HOME = root;
+		home = await tempDataHome();
 	});
 
 	afterEach(async () => {
-		process.env.XDG_DATA_HOME = saved;
-		await rm(root, { recursive: true, force: true });
+		await home.remove();
 	});
 
 	describe("readViewRequest()", () => {
