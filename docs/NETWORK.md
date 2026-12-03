@@ -179,20 +179,23 @@ while the VM runs, on a timer of its own from the moment the view is mounted or
 adopted, it checks that `fuseview` runs and that the mount answers
 `stat --file-system`, run as a child process so a hung mount ties up nothing in
 the helper, one probe at a time. A view that exited, or whose probe has run 15 s
-by the monotonic clock, ends the VM: a hung view first has its FUSE connection
-aborted through `/sys/fs/fuse/connections/<minor>/abort` (when fusectl is
-mounted; `doctor` warns when it is not) and is killed, once, since the kernel
-hands a dead connection's number to the next mount. A thread blocked on it,
-qemu's included, cannot die until it goes. Then a force stop through
-`lima.stop`, tried again each pass until it works. The reason lands in
-`share/<sandbox>/stopped` before the stop, so the session whose shell ends with
-the VM prints it, and the next `start` prints it again and clears it. The
-helper's own guest commands run with `--workdir /`: without one, Lima resolves
-each mount's location on the host to pick the guest's directory, and a hung view
-would block them before the check could fire. A `start` that finds the VM
-running with its view gone, which can only happen while no helper watched, stops
-the VM and boots it fresh, since qemu holds the dead mount and no new view would
-reach the guest.
+by the monotonic clock, ends the VM. Nothing a pass awaits touches the view, so
+a hang is caught within the timeout and one poll of its probe starting. The
+reason lands in `share/<sandbox>/stopped` first, so the session whose shell ends
+with the VM prints it, skips its own graceful stop, and the next `start` prints
+it again and clears it. Then a hung view has its FUSE connection aborted through
+`/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted; `doctor`
+warns when it is not) and is killed, once, since the kernel hands a dead
+connection's number to the next mount. A thread blocked on it, qemu's included,
+cannot die until it goes. Either way the dead mount is then lazily unmounted:
+`limactl stop -f` inspects the instance first, which stats every mount's
+location, and on a dead one reads no pids and kills nothing. Then a force stop
+through `lima.stop`, tried again each pass until it works. The helper's own
+guest commands run with `--workdir /`: without one, Lima resolves each mount's
+location on the host to pick the guest's directory, and a hung view would block
+them. A `start` that finds the VM running with its view gone, which can only
+happen while no helper watched, stops the VM and boots it fresh, since qemu
+holds the dead mount and no new view would reach the guest.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
@@ -243,13 +246,16 @@ the sandbox as `no egress` for as long as it stays that way.
 
 `playpen stop` goes through Lima's own instance files, fence or no fence --
 stopping never has to know about the namespace. The helper notices the VM is no
-longer running on its own (it polls every few seconds) and exits, tearing the
-fence down behind it: gatekeeper closed, both sockets removed, its own record
-file deleted, and `killFenceLeftovers` (`src/network/fence.ts`) `pkill -9 -f`s
-anything still matching the sandbox's `egress.sock` path, its `control.sock`
-path, or `__net-inside <sandbox> ` -- so nothing from this fence outlives the
-VM, including inside socats a killed helper left running for a reattach that
-never came.
+longer running on its own and exits, tearing the fence down behind it. It polls
+every few seconds, reading Lima's `qemu.pid` and asking /proc whether that is
+still qemu, as `fenceStatus` does, rather than `limactl list`, which stats every
+mount's location on the host: a dead masking view would read there as a stopped
+VM, and a hung one would block the poll. Teardown is then: gatekeeper closed,
+both sockets removed, its own record file deleted, and `killFenceLeftovers`
+(`src/network/fence.ts`) `pkill -9 -f`s anything still matching the sandbox's
+`egress.sock` path, its `control.sock` path, or `__net-inside <sandbox> ` -- so
+nothing from this fence outlives the VM, including inside socats a killed helper
+left running for a reattach that never came.
 
 **If the helper is killed** -- a crash, a `kill -9`, the host running out of
 memory -- nothing holds the fence's namespace open but qemu and the Lima

@@ -682,10 +682,12 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	return { created: true, setupOk, setup: current.setup };
 }
 
-/** Why the network helper stopped the VM, if it did. */
-async function sayWhyStopped(sb: Sandbox): Promise<void> {
+/** Says why the network helper stopped the VM, and whether it did. */
+async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 	const reason = await readStopReason(sb.sandbox);
-	if (reason !== undefined) console.error(reason);
+	if (reason === undefined) return false;
+	console.error(reason);
+	return true;
 }
 
 /**
@@ -758,8 +760,10 @@ export async function attached<T>(
 	try {
 		return await fn(running);
 	} finally {
-		await sayWhyStopped(sb);
-		await release(sb, owner, stopAfter);
+		// The helper stopping the VM is what ended this session, and a graceful
+		// stop racing its force stop waits minutes for an exit Lima never logs.
+		const helperStopped = await sayWhyStopped(sb);
+		await release(sb, owner, stopAfter && !helperStopped);
 	}
 }
 

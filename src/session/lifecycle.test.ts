@@ -1207,6 +1207,23 @@ test("a session whose VM the helper stopped says why when its shell returns", as
 	);
 });
 
+test("the last session to detach leaves the stop to the helper when the helper is stopping the VM", async (t) => {
+	const { sb } = await sandboxFor(t, NO_MASKS);
+	const { attached } = await import("./lifecycle.ts");
+	t.mock.method(console, "error", () => {});
+	await attached(sb as never, true, async () => {
+		await mkdir(shareDirOf(sb), { recursive: true });
+		await writeFile(
+			join(shareDirOf(sb), "stopped"),
+			"playpen is stopping the VM: the masking view exited\n",
+		);
+	});
+	assert.deepEqual(
+		calls.filter((c) => c.endsWith("stop")),
+		[],
+	);
+});
+
 test("the last session to detach stops the sandbox", async (t) => {
 	const { sb } = await sandboxFor(t, BOTH);
 	const { attached } = await import("./lifecycle.ts");

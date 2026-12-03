@@ -266,15 +266,20 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       child process, one at a time. A view that exited, or whose probe has run
       15 s, stops the VM: a hung one has its FUSE connection aborted through
       fusectl (the minor recorded from mountinfo when it mounted) and is killed
-      first, since what blocks on it cannot die until it goes. The stop is a
-      force stop through `lima.stop`. The reason goes in
-      `<data>/share/<sandbox>/stopped`, said when the session's shell returns
-      and by the next `start`, which clears it. A `start` that finds a running
-      VM whose view is gone stops it and boots it fresh. `doctor` warns when
-      fusectl is not mounted. The helper's guest commands run from `/`, so a
-      hung view cannot block them before the check fires. A view that hangs
-      while no helper runs is caught only once the next `start`'s helper adopts
-      it; until then the guest waits on it, and nothing leaks.
+      first, since what blocks on it cannot die until it goes. Its dead mount is
+      then unmounted, since `limactl stop -f` stats every mount's location and
+      kills nothing when one fails. The stop is a force stop through
+      `lima.stop`. The reason goes in `<data>/share/<sandbox>/stopped` before
+      any of that, said when the session's shell returns (which then leaves the
+      stop to the helper) and by the next `start`, which clears it. The helper
+      and the inside half tell whether the VM runs from `qemu.pid` and /proc,
+      never `limactl list`, which a dead view reads as stopped and a hung one
+      blocks. A `start` that finds a running VM whose view is gone stops it and
+      boots it fresh. `doctor` warns when fusectl is not mounted. The helper's
+      guest commands run from `/`, so Lima's workdir lookup does not go through
+      the view. A view that hangs while no helper runs is caught only once the
+      next `start`'s helper adopts it; until then the guest waits on it, and
+      nothing leaks.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

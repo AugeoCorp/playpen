@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +12,7 @@ import {
 	liveHelper,
 	looksLikeQemu,
 	policyStamp,
+	qemuRunning,
 	readPolicy,
 	writeHelper,
 	writePolicy,
@@ -378,4 +381,48 @@ test("a recycled pid now running an unrelated process is not mistaken for qemu",
 
 test("an empty cmdline, as a zombie or an unreadable process reads, is not qemu", () => {
 	assert.equal(looksLikeQemu(""), false);
+});
+
+const INSTANCE = "playpen-api-abc123";
+
+/** A Lima home holding only `INSTANCE`'s qemu.pid, naming `pid`. */
+async function limaHomeNaming(t: TestContext, pid: number): Promise<void> {
+	const home = await mkdtemp(join(tmpdir(), "playpen-lima-"));
+	const before = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(async () => {
+		process.env.LIMA_HOME = before;
+		await rm(home, { recursive: true, force: true });
+	});
+	await mkdir(join(home, INSTANCE));
+	await writeFile(join(home, INSTANCE, "qemu.pid"), `${pid}\n`);
+}
+
+/** A process whose argv[0] reads as qemu, as /proc shows it. */
+async function fakeQemu(
+	t: TestContext,
+): Promise<ChildProcess & { pid: number }> {
+	const child = spawn("sleep", ["60"], { argv0: "qemu-system-x86_64" });
+	t.after(() => child.kill("SIGKILL"));
+	await once(child, "spawn");
+	assert.ok(child.pid !== undefined);
+	return child as ChildProcess & { pid: number };
+}
+
+test("the VM reads as running while the qemu its pid file names runs, with no lima.yaml or mount to inspect", async (t) => {
+	await limaHomeNaming(t, (await fakeQemu(t)).pid);
+	assert.equal(await qemuRunning(INSTANCE), true);
+});
+
+test("the VM reads as stopped once the qemu its pid file names has exited", async (t) => {
+	const qemu = await fakeQemu(t);
+	await limaHomeNaming(t, qemu.pid);
+	qemu.kill("SIGKILL");
+	await once(qemu, "exit");
+	assert.equal(await qemuRunning(INSTANCE), false);
+});
+
+test("the VM reads as stopped when its pid file names a process that is not qemu", async (t) => {
+	await limaHomeNaming(t, process.pid);
+	assert.equal(await qemuRunning(INSTANCE), false);
 });

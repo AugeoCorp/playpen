@@ -290,6 +290,15 @@ async function qemuPid(instance: string): Promise<number | null> {
 	return looksLikeQemu(cmdline) ? pid : null;
 }
 
+/**
+ * Whether the instance's qemu runs, from Lima's pid file and /proc alone.
+ * `limactl list` stats every mount's location on the host, so a dead masking
+ * view reads there as a broken instance and a hung one blocks it.
+ */
+export async function qemuRunning(instance: string): Promise<boolean> {
+	return (await qemuPid(instance)) !== null;
+}
+
 export async function fenceStatus(
 	sandbox: string,
 	instance: string,

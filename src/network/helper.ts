@@ -22,6 +22,7 @@ import {
 	killFenceLeftovers,
 	liveHelper,
 	policyStamp,
+	qemuRunning,
 	readPolicy,
 	removeSocket,
 	writeHelper,
@@ -55,7 +56,7 @@ import {
  * failure to boot can be read afterwards.
  */
 
-/** Cheap: a `limactl list` is a status file read, not a call into the guest. */
+/** Cheap: a pid file and /proc read, not a call into Lima or the guest. */
 export const POLL_MS = 3_000;
 
 const GUEST_PROXY_PORT = 1080;
@@ -82,21 +83,8 @@ function say(text: string): void {
 	console.error(`[${new Date().toISOString()}] ${text}`);
 }
 
-/**
- * A limactl that cannot answer is read as "gone" rather than retried: the
- * consequence is that the gatekeeper shuts down and the sandbox loses egress
- * until the next `playpen start`, which is the direction to fail in.
- */
-async function vmRunning(instance: string): Promise<boolean> {
-	try {
-		return lima.isRunning(await lima.get(instance));
-	} catch {
-		return false;
-	}
-}
-
 async function waitWhileRunning(instance: string): Promise<void> {
-	while (await vmRunning(instance)) await sleep(POLL_MS);
+	while (await qemuRunning(instance)) await sleep(POLL_MS);
 }
 
 /**
@@ -134,7 +122,7 @@ async function serveWhileRunning(
 ): Promise<void> {
 	for (;;) {
 		await sleep(POLL_MS);
-		if (!(await vmRunning(instance))) return;
+		if (!(await qemuRunning(instance))) return;
 		const now = await policyStamp(sandbox);
 		if (now === stamp) continue;
 		stamp = now;
@@ -212,7 +200,7 @@ export async function runHelper(
 		view === undefined
 			? undefined
 			: superviseView(sandbox, view, {
-					running: () => vmRunning(instance),
+					running: () => qemuRunning(instance),
 					stop: () => lima.stop(instance, true),
 				});
 
@@ -458,10 +446,12 @@ export function viewCheck(
 
 /**
  * Done once: a dead view's FUSE connection number goes to the next mount, so
- * aborting it again could cut off someone else's. The view goes before the VM,
- * since a thread blocked on a hung view, qemu's included, stays unkillable
- * until the view is gone; and the reason is written before the stop, so the
- * session whose shell the stop ends finds it.
+ * aborting it again could cut off someone else's. The reason comes first, so
+ * the session whose shell the stop ends finds it. The view goes before the VM:
+ * a thread blocked on a hung view, qemu's included, stays unkillable until it
+ * is gone, and its mount has to be off the mountpoint for the stop to work at
+ * all, since `limactl stop -f` (Lima 2.2.0, `store.Inspect`) stats every
+ * mount's location and, when that fails, kills nothing.
  */
 async function abandonView(
 	sandbox: string,
@@ -470,8 +460,9 @@ async function abandonView(
 ): Promise<void> {
 	const reason = VIEW_STOP_REASONS[failure];
 	say(reason);
-	if (failure === "hung") await view.kill();
 	await writeStopReason(sandbox, reason);
+	if (failure === "hung") await view.kill();
+	await view.stop();
 }
 
 /**

@@ -75,10 +75,18 @@ describe("viewCheck()", () => {
 	let checkView: () => Promise<void>;
 	let stopFails: boolean;
 
+	/** Whether the reason was on disk when the VM was first stopped. */
+	let reasonBeforeStop: boolean | undefined;
+
 	beforeEach(() => {
 		stopFails = false;
+		reasonBeforeStop = undefined;
 		checkView = viewCheck(SANDBOX, fakeView(), async () => {
 			calls.push("stop the VM");
+			reasonBeforeStop ??= await stopReason().then(
+				() => true,
+				() => false,
+			);
 			if (stopFails) throw new Error("limactl stop failed");
 		});
 	});
@@ -107,8 +115,8 @@ describe("viewCheck()", () => {
 			await checkView();
 		});
 
-		it("stops the VM, with nothing left to kill", () => {
-			assert.deepEqual(calls, ["stop the VM"]);
+		it("takes its mount off the mountpoint, with nothing left to kill, before it stops the VM", () => {
+			assert.deepEqual(calls, ["stop the view", "stop the VM"]);
 		});
 
 		it("leaves the reason for the next session", async () => {
@@ -116,6 +124,10 @@ describe("viewCheck()", () => {
 				await stopReason(),
 				"playpen is stopping the VM: the masking view exited\n",
 			);
+		});
+
+		it("writes the reason before the stop that ends the session's shell", () => {
+			assert.equal(reasonBeforeStop, true);
 		});
 	});
 
@@ -149,8 +161,12 @@ describe("viewCheck()", () => {
 				await checkView();
 			});
 
-			it("kills the view before it stops the VM", () => {
-				assert.deepEqual(calls, ["kill the view", "stop the VM"]);
+			it("kills the view and takes its mount off the mountpoint before it stops the VM", () => {
+				assert.deepEqual(calls, [
+					"kill the view",
+					"stop the view",
+					"stop the VM",
+				]);
 			});
 
 			it("leaves the reason for the next session", async () => {
@@ -172,6 +188,7 @@ describe("viewCheck()", () => {
 			it("tries the stop again, but kills the view only once", () => {
 				assert.deepEqual(calls, [
 					"kill the view",
+					"stop the view",
 					"stop the VM",
 					"stop the VM",
 				]);
@@ -215,7 +232,24 @@ describe("superviseView()", () => {
 	it("checks the view on its own timer, with nothing else calling it", async () => {
 		mock.timers.tick(POLL_MS);
 		await vmStopped;
-		assert.deepEqual(calls, ["stop the VM"]);
+		assert.deepEqual(calls, ["stop the view", "stop the VM"]);
+	});
+
+	it("stops the VM within the probe timeout and one poll of the probe starting, when the view hangs", async () => {
+		alive = true;
+		const probeStarts = POLL_MS;
+		for (
+			let now = POLL_MS;
+			now <= probeStarts + VIEW_PROBE_TIMEOUT_MS + POLL_MS;
+			now += POLL_MS
+		) {
+			monotonic = now;
+			mock.timers.tick(POLL_MS);
+			await settle();
+		}
+		await vmStopped;
+		assert.equal(probes, 1);
+		assert.deepEqual(calls, ["kill the view", "stop the view", "stop the VM"]);
 	});
 
 	it("leaves a view alone while the VM is not running", async () => {
