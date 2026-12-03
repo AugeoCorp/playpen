@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
+import {
+	mkdir,
+	readdir,
+	readFile,
+	rename,
+	stat,
+	unlink,
+	utimes,
+} from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
@@ -38,6 +46,14 @@ const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
  * tagged with the binary's name.
  */
 const RELEASES = "https://github.com/AugeoCorp/playpen/releases/download";
+
+/**
+ * A build no start has used for this long goes when another is built. Not
+ * sooner: two checkouts of playpen with different `filter/` sources each keep
+ * their own, and one must not delete the other's between its start and its
+ * helper.
+ */
+const UNUSED_BUILD_MS = 30 * 24 * 60 * 60 * 1000;
 
 const RELEASED_PLATFORM = {
 	platform: "linux",
@@ -79,7 +95,12 @@ class Unavailable extends Error {
 export async function buildFuseview(): Promise<void> {
 	const name = await fuseviewName();
 	const binary = fuseviewPath(name);
-	if (await exists(binary)) return;
+	if (await exists(binary)) {
+		// Marks it used, so a build for other source leaves it in place.
+		const now = new Date();
+		await utimes(binary, now, now);
+		return;
+	}
 
 	await mkdir(binDir(), { recursive: true });
 	try {
@@ -89,7 +110,7 @@ export async function buildFuseview(): Promise<void> {
 		console.error(`${err.message}; building the masking view instead`);
 		await build(binary, err.message);
 	}
-	await removeOlderBuilds(name);
+	await removeUnusedBuilds(binDir());
 }
 
 /** The `fuseview` that `buildFuseview` got for this checkout's source. */
@@ -282,16 +303,24 @@ async function build(binary: string, unavailable: string): Promise<void> {
 }
 
 /**
- * A view still running from an older binary keeps running: unlinking a file
+ * A view still running from a removed binary keeps running: unlinking a file
  * does not touch a process that has it open. Temporary files are left alone,
  * since another start may be building into one.
  */
-async function removeOlderBuilds(current: string): Promise<void> {
-	const dir = binDir();
+async function removeUnusedBuilds(dir: string): Promise<void> {
 	const names = await readdir(dir);
+	const unusedSince = Date.now() - UNUSED_BUILD_MS;
 	await Promise.all(
 		names
-			.filter((name) => BUILT_BINARY.test(name) && name !== current)
-			.map((name) => unlink(join(dir, name)).catch(() => {})),
+			.filter((name) => BUILT_BINARY.test(name))
+			.map(async (name) => {
+				const path = join(dir, name);
+				// Gone already, or another start's to remove.
+				const unused = await stat(path).then(
+					({ mtimeMs }) => mtimeMs < unusedSince,
+					() => false,
+				);
+				if (unused) await unlink(path).catch(() => {});
+			}),
 	);
 }

@@ -15,7 +15,8 @@ import (
 // It is safe because a placeholder reply carries no timeout, so a masked
 // name is never cached and always comes back to the rules; and a cached
 // entry for any other name leads to a node keyed by that name, whose every
-// attribute read or change, open, read and write checks the host file again.
+// lookup beneath it, listing, link read, attribute read or change, open,
+// read and write checks the host file again, and every directory above it.
 const cacheTimeout = time.Second
 
 // node is a host file, directory or symlink in the view, keyed by the path
@@ -58,8 +59,8 @@ func (n *node) child(name string) string {
 	return path.Join(n.relative(), name)
 }
 
-func (n *node) directory() (int, error) {
-	return n.view.open(n.relative(), unix.O_PATH|unix.O_DIRECTORY, 0)
+func (n *node) directory() (int, syscall.Errno) {
+	return n.view.openDirectory(n.relative())
 }
 
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
@@ -74,8 +75,8 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		return nil, fs.ToErrno(err)
 	}
 	defer unix.Close(fd)
-	if n.view.tainted(fd) {
-		return nil, syscall.EACCES
+	if errno := n.view.guard(fd); errno != 0 {
+		return nil, errno
 	}
 	var host syscall.Stat_t
 	if err := syscall.Fstat(fd, &host); err != nil {
@@ -118,13 +119,16 @@ func (n *node) Getattr(ctx context.Context, handle fs.FileHandle, out *fuse.Attr
 }
 
 // Setattr changes the file through its /proc descriptor path, which names
-// the inode the walk found and is never a symlink, once it passes the guard.
+// the inode the walk found, once it passes the guard. For a symlink that is
+// the symlink itself, as for lchown(2): a change of mode is not supported
+// and a truncation is invalid. It guards again after the change, as Write
+// does, so one that raced a rename onto a masked path is refused.
 func (n *node) Setattr(ctx context.Context, handle fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	var fd int
 	if open, ok := handle.(*file); ok {
 		fd = open.fd
 	} else {
-		walked, err := n.view.open(n.relative(), unix.O_PATH, 0)
+		walked, err := n.view.open(n.relative(), unix.O_PATH|unix.O_NOFOLLOW, 0)
 		if err != nil {
 			return fs.ToErrno(err)
 		}
@@ -173,6 +177,9 @@ func (n *node) Setattr(ctx context.Context, handle fs.FileHandle, in *fuse.SetAt
 			return fs.ToErrno(err)
 		}
 	}
+	if errno := n.view.guard(fd); errno != 0 {
+		return errno
+	}
 	var host syscall.Stat_t
 	if err := syscall.Fstat(fd, &host); err != nil {
 		return fs.ToErrno(err)
@@ -192,6 +199,9 @@ func (n *node) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
 		return nil, fs.ToErrno(err)
 	}
 	defer unix.Close(fd)
+	if errno := n.view.guard(fd); errno != 0 {
+		return nil, errno
+	}
 	target := make([]byte, unix.PathMax)
 	length, err := unix.Readlinkat(fd, "", target)
 	if err != nil {
@@ -213,6 +223,11 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if n.view.masked(relative) {
 		return nil, nil, 0, syscall.EACCES
 	}
+	directory, errno := n.directory()
+	if errno != 0 {
+		return nil, nil, 0, errno
+	}
+	unix.Close(directory)
 	open, errno := n.view.openFile(relative, int(flags)|unix.O_CREAT, mode)
 	if errno != 0 {
 		return nil, nil, 0, errno
@@ -250,9 +265,9 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 		return nil, syscall.EACCES
 	}
 	sourcePath := source.relative()
-	sourceDirectory, err := n.view.open(path.Dir(sourcePath), unix.O_PATH|unix.O_DIRECTORY, 0)
-	if err != nil {
-		return nil, fs.ToErrno(err)
+	sourceDirectory, errno := n.view.openDirectory(path.Dir(sourcePath))
+	if errno != 0 {
+		return nil, errno
 	}
 	defer unix.Close(sourceDirectory)
 	return n.make(ctx, name, out, func(directory int) error {
@@ -265,9 +280,9 @@ func (n *node) make(ctx context.Context, name string, out *fuse.EntryOut, create
 	if n.view.masked(n.child(name)) {
 		return nil, syscall.EACCES
 	}
-	directory, err := n.directory()
-	if err != nil {
-		return nil, fs.ToErrno(err)
+	directory, errno := n.directory()
+	if errno != 0 {
+		return nil, errno
 	}
 	defer unix.Close(directory)
 	if err := create(directory); err != nil {
@@ -294,9 +309,9 @@ func (n *node) remove(name string, flags int) syscall.Errno {
 	if n.view.pinned(n.child(name)) {
 		return syscall.EACCES
 	}
-	directory, err := n.directory()
-	if err != nil {
-		return fs.ToErrno(err)
+	directory, errno := n.directory()
+	if errno != 0 {
+		return errno
 	}
 	defer unix.Close(directory)
 	return fs.ToErrno(unix.Unlinkat(directory, name, flags))
@@ -307,14 +322,14 @@ func (n *node) Rename(ctx context.Context, name string, newParent fs.InodeEmbedd
 	if !real || n.view.pinned(n.child(name)) || n.view.pinned(destination.child(newName)) {
 		return syscall.EACCES
 	}
-	directory, err := n.directory()
-	if err != nil {
-		return fs.ToErrno(err)
+	directory, errno := n.directory()
+	if errno != 0 {
+		return errno
 	}
 	defer unix.Close(directory)
-	destinationDirectory, err := destination.directory()
-	if err != nil {
-		return fs.ToErrno(err)
+	destinationDirectory, errno := destination.directory()
+	if errno != 0 {
+		return errno
 	}
 	defer unix.Close(destinationDirectory)
 	return fs.ToErrno(unix.Renameat2(directory, name, destinationDirectory, newName, uint(flags)))
@@ -328,6 +343,10 @@ func (n *node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	fd, err := n.view.open(directory, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return nil, fs.ToErrno(err)
+	}
+	if errno := n.view.guard(fd); errno != 0 {
+		unix.Close(fd)
+		return nil, errno
 	}
 	host, errno := fs.NewLoopbackDirStreamFd(fd)
 	if errno != 0 {

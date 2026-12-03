@@ -96,7 +96,8 @@ export interface PlaypenConfig {
 	 * at its next start.
 	 *
 	 * One concrete relative path per entry; a bind mount needs a single target,
-	 * so globs are unsupported.
+	 * so globs are unsupported. An entry that is absolute, leaves the project
+	 * or is a glob stops `start` rather than being skipped.
 	 */
 	masked?: string[];
 
@@ -154,7 +155,7 @@ export interface LoadedConfig {
 	mounts: string[];
 	setup: string[];
 	network: LoadedNetwork;
-	/** `masked` entries dropped by validation, verbatim, for warning about. */
+	/** `masked` entries dropped by validation, verbatim; any one stops `start`. */
 	rejected: string[];
 	/** `mounts` entries dropped by validation, verbatim. */
 	rejectedMounts: string[];

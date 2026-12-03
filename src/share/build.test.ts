@@ -9,6 +9,8 @@ import {
 	readFile,
 	rename,
 	rm,
+	stat,
+	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -118,6 +120,9 @@ function onHost(platform: NodeJS.Platform, arch: NodeJS.Architecture): void {
 	Object.defineProperty(process, "platform", { value: platform });
 	Object.defineProperty(process, "arch", { value: arch });
 }
+
+/** Longer ago than a build is kept unused. */
+const MONTHS_AGO = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
 describe("build", () => {
 	let root: string;
@@ -261,6 +266,30 @@ describe("build", () => {
 			it("does not build", async () => {
 				await buildFuseview();
 				assert.equal(await buildCount(), 0);
+			});
+
+			it("marks the downloaded binary used again on reuse, so another build leaves it", async () => {
+				await buildFuseview();
+				const binary = await fuseviewBinary();
+				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
+				await buildFuseview();
+				const { mtimeMs } = await stat(binary);
+				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
+			});
+
+			it("removes builds of other source unused for a month, as a local build does", async () => {
+				await mkdir(binDir(), { recursive: true });
+				await writeFile(join(binDir(), "fuseview-0123abcd"), "unused");
+				await utimes(
+					join(binDir(), "fuseview-0123abcd"),
+					MONTHS_AGO,
+					MONTHS_AGO,
+				);
+				await buildFuseview();
+				const binary = await fuseviewBinary();
+				assert.deepEqual(await readdir(binDir()), [
+					binary.slice(binDir().length + 1),
+				]);
 			});
 
 			it("says what it is fetching before it asks", async () => {
@@ -433,21 +462,53 @@ describe("build", () => {
 			});
 		});
 
-		describe("with builds of older source in the data directory", () => {
+		describe("with builds of other source in the data directory", () => {
 			beforeEach(async () => {
 				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-0123abcd"), "old");
+				await writeFile(join(binDir(), "fuseview-0123abcd"), "unused");
+				await utimes(
+					join(binDir(), "fuseview-0123abcd"),
+					MONTHS_AGO,
+					MONTHS_AGO,
+				);
+				await writeFile(
+					join(binDir(), "fuseview-4567cdef"),
+					"another checkout's",
+				);
 				await writeFile(join(binDir(), "fuseview-0123abcd.99.tmp"), "");
+				await utimes(
+					join(binDir(), "fuseview-0123abcd.99.tmp"),
+					MONTHS_AGO,
+					MONTHS_AGO,
+				);
 			});
 
-			it("removes the older builds and leaves another build's temporary file", async () => {
+			it("removes only builds unused for a month, and leaves another build's temporary file", async () => {
 				await buildFuseview();
 				const binary = await fuseviewBinary();
 				const names = await readdir(binDir());
-				assert.deepEqual(names.sort(), [
-					"fuseview-0123abcd.99.tmp",
-					binary.slice(binDir().length + 1),
-				]);
+				assert.deepEqual(
+					names.sort(),
+					[
+						"fuseview-0123abcd.99.tmp",
+						"fuseview-4567cdef",
+						binary.slice(binDir().length + 1),
+					].sort(),
+				);
+			});
+		});
+
+		describe("when the source was built and then left unused", () => {
+			beforeEach(async () => {
+				await buildFuseview();
+				const binary = await fuseviewBinary();
+				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
+			});
+
+			it("marks the build used again, so another checkout's build leaves it", async () => {
+				await buildFuseview();
+				const { mtimeMs } = await stat(await fuseviewBinary());
+				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
 			});
 		});
 

@@ -123,6 +123,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   a warning.
 - The one exception to the guard: masks added or changed while the VM runs take
   effect at its next start, `playpen stop && playpen start`.
+- A `masked` entry that cannot be honoured, such as an absolute path, one that
+  leaves the project, or a glob, stops `start` with the entry and the reason,
+  rather than being skipped and shared.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and
