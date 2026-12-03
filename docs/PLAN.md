@@ -283,8 +283,7 @@ rather than being skipped or trimmed.
       `limactl list`, which stats every mount's location, so a dead view reads
       there as stopped and a hung one blocks; the inside half reads the ssh port
       from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
-      pid recycled to another instance's qemu is not taken for this one. A force
-      stop through `lima.stop` SIGKILLs a qemu still running after it.
+      pid recycled to another instance's qemu is not taken for this one.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
       failing with I/O errors (nothing leaks), and one that hangs hangs the

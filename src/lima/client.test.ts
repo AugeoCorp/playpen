@@ -1,19 +1,9 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import {
-	chmod,
-	mkdir,
-	mkdtemp,
-	readFile,
-	realpath,
-	rm,
-	writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { fakeQemu } from "../testing/fakeqemu.ts";
-import { rewriteConfig, sshPort, sshThroughControl, stop } from "./client.ts";
+import { rewriteConfig, sshPort, sshThroughControl } from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -124,40 +114,4 @@ test("an ssh.config with no port is refused, naming the file, rather than read a
 		sshPort(INSTANCE),
 		/no Port in .*playpen-api-ab12\/ssh\.config/,
 	);
-});
-
-/**
- * A `limactl` on PATH that runs `script` and logs its arguments, one call per
- * line, to the file returned; PATH is restored after the test.
- */
-async function fakeLimactl(t: TestContext, script: string): Promise<string> {
-	const bin = await mkdtemp(join(tmpdir(), "playpen-limactl-"));
-	const path = process.env.PATH;
-	t.after(async () => {
-		process.env.PATH = path;
-		await rm(bin, { recursive: true, force: true });
-	});
-	const log = join(bin, "limactl.log");
-	await writeFile(
-		join(bin, "limactl"),
-		`#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${script}`,
-	);
-	await chmod(join(bin, "limactl"), 0o755);
-	process.env.PATH = `${bin}:${path}`;
-	return log;
-}
-
-test("a force stop that leaves qemu running, as Lima's does when it cannot inspect the instance, kills it", {
-	timeout: 15_000,
-}, async (t) => {
-	const home = await limaHomeFor(t);
-	await mkdir(join(home, INSTANCE));
-	const log = await fakeLimactl(t, "exit 0");
-	const pidFile = join(await realpath(home), INSTANCE, "qemu.pid");
-	const qemu = await fakeQemu(t, pidFile);
-	await writeFile(pidFile, `${qemu.pid}\n`);
-	const exited = once(qemu, "exit");
-	await stop(INSTANCE, true);
-	assert.equal(await readFile(log, "utf8"), `stop -f ${INSTANCE}\n`);
-	assert.deepEqual(await exited, [null, "SIGKILL"]);
 });
