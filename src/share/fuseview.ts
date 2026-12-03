@@ -79,6 +79,14 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 	return viewOf(sandbox, record);
 }
 
+/** Read from mountinfo, which a dead or hung mount does not block. */
+export async function mountedView(sandbox: string): Promise<View | undefined> {
+	const record = await readViewRecord(sandbox);
+	if (record === undefined) return undefined;
+	if ((await mountAt(viewPaths(sandbox).mount)) === undefined) return undefined;
+	return viewOf(sandbox, record);
+}
+
 /**
  * Resolves on fuseview's `ready`, and lets go of it then: nothing more comes
  * on its stdout, and the helper must be able to exit while it runs.

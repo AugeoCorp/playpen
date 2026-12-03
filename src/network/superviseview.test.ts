@@ -4,13 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { type View, viewPaths } from "../share/view.ts";
-import {
-	POLL_MS,
-	superviseView,
-	VIEW_PROBE_TIMEOUT_MS,
-	viewCheck,
-} from "./helper.ts";
+import { VIEW_PROBE_TIMEOUT_MS, type View, viewPaths } from "../share/view.ts";
+import { POLL_MS, superviseView, viewCheck } from "./helper.ts";
 
 const SANDBOX = "project-0123abcd";
 const HOUR_MS = 3_600_000;

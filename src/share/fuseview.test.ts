@@ -45,7 +45,7 @@ mock.module("./mountinfo.ts", {
 	},
 });
 
-const { liveView, startView } = await import("./fuseview.ts");
+const { liveView, mountedView, startView } = await import("./fuseview.ts");
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
@@ -338,6 +338,46 @@ describe("fuseview", () => {
 			assert.ok(record !== undefined, "no view was recorded");
 			assert.equal(await isLive(record), false, "the view is still running");
 			assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
+		});
+	});
+
+	describe("mountedView()", () => {
+		describe("without a view ever started", () => {
+			it("finds none", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a view that was stopped", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await (await startView(SANDBOX, "/home/me/api", [".env"])).stop();
+			});
+
+			it("finds none", async () => {
+				assert.equal(await mountedView(SANDBOX), undefined);
+			});
+		});
+
+		describe("with a view killed so that its mount is left behind", () => {
+			beforeEach(async () => {
+				await fake(SERVES);
+				await startView(SANDBOX, "/home/me/api", [".env"]);
+				const record = await readViewRecord(SANDBOX);
+				process.kill(record?.pid ?? 0, "SIGKILL");
+				await writeFile(join(root, "events"), "");
+			});
+
+			it("finds it, no longer running", async () => {
+				const view = await mountedView(SANDBOX);
+				assert.ok(view !== undefined, "no view was found");
+				assert.equal(await view.alive(), false);
+			});
+
+			it("finds one whose stop unmounts what it left, lazily", async () => {
+				await (await mountedView(SANDBOX))?.stop();
+				assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
+			});
 		});
 	});
 

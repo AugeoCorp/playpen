@@ -1,6 +1,6 @@
 # Plan
 
-Updated 2026-12-02. Design and reasoning are in `spec.md`; constraints that must
+Updated 2026-12-03. Design and reasoning are in `spec.md`; constraints that must
 not be inverted are in `AGENTS.md`. The network fence's mechanism is in
 `docs/NETWORK.md`. Update this when status changes.
 
@@ -278,12 +278,14 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       stop to the helper) and by the next `start`, which clears it. The helper
       and the inside half tell whether the VM runs from `qemu.pid` and /proc,
       never `limactl list`, which a dead view reads as stopped and a hung one
-      blocks. A `start` that finds a running VM whose view is gone stops it and
-      boots it fresh. `doctor` warns when fusectl is not mounted. The helper's
-      guest commands run from `/`, so Lima's workdir lookup does not go through
-      the view. A view that hangs while no helper runs is caught only once the
-      next `start`'s helper adopts it; until then the guest waits on it, and
-      nothing leaks.
+      blocks; the inside half reads the ssh port from Lima's `ssh.config`. A
+      view that exits or hangs while no helper runs is caught by the next
+      `start`, before it asks Lima anything: it is abandoned as the helper
+      would, and the VM force stopped if its qemu still runs. Until then the
+      guest waits on it, and nothing leaks. A `start` that finds a running VM
+      whose view is gone stops it and boots it fresh. `doctor` warns when
+      fusectl is not mounted. The helper's guest commands run from `/`, so
+      Lima's workdir lookup does not go through the view.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

@@ -3,15 +3,18 @@ import { unlink } from "node:fs/promises";
 import { exists, readAppended, sizeOrZero, writeAtomic } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { self } from "../session/proc.ts";
-import { attach, capture } from "../sh.ts";
+import { attach } from "../sh.ts";
 import { liveView, startView } from "../share/platform.ts";
 import {
+	abandonView,
 	namesViewMount,
 	readViewRequest,
 	sharesViewAsProject,
+	VIEW_PROBE_TIMEOUT_MS,
+	VIEW_STOP_REASONS,
 	type View,
+	type ViewFailure,
 	type ViewRequest,
-	writeStopReason,
 } from "../share/view.ts";
 import { sleep } from "../time.ts";
 import {
@@ -68,17 +71,6 @@ const GUEST_PROXY_PORT = 1080;
  * this; one that is still silent at the end of it is broken, not slow.
  */
 const PROBE_WINDOW_MS = 60_000;
-
-/** How long the view may take to answer a stat before it counts as hung. */
-export const VIEW_PROBE_TIMEOUT_MS = 15_000;
-
-type ViewFailure = "exited" | "hung";
-
-/** Written before the stop, which can fail, so they say it was begun. */
-const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
-	exited: "playpen is stopping the VM: the masking view exited",
-	hung: "playpen is stopping the VM: the masking view stopped responding",
-};
 
 function say(text: string): void {
 	console.error(`[${new Date().toISOString()}] ${text}`);
@@ -452,33 +444,13 @@ export function viewCheck(
 		if (failure === undefined) {
 			failure = await failed();
 			if (failure === undefined) return;
+			say(VIEW_STOP_REASONS[failure]);
 			await abandonView(sandbox, view, failure);
 		}
 		await stopVm().catch((err: unknown) =>
 			say(`warning: could not stop the VM: ${err}`),
 		);
 	};
-}
-
-/**
- * Done once: a dead view's FUSE connection number goes to the next mount, so
- * aborting it again could cut off someone else's. The reason comes first, so
- * the session whose shell the stop ends finds it. The view goes before the VM:
- * a thread blocked on a hung view, qemu's included, stays unkillable until it
- * is gone, and its mount has to be off the mountpoint for the stop to work at
- * all, since `limactl stop -f` (Lima 2.2.0, `store.Inspect`) stats every
- * mount's location and, when that fails, kills nothing.
- */
-async function abandonView(
-	sandbox: string,
-	view: View,
-	failure: ViewFailure,
-): Promise<void> {
-	const reason = VIEW_STOP_REASONS[failure];
-	say(reason);
-	await writeStopReason(sandbox, reason);
-	if (failure === "hung") await view.kill();
-	await view.stop();
 }
 
 /**
@@ -677,7 +649,7 @@ export async function runInside(
 		return code;
 	}
 
-	const port = await sshPort(instance);
+	const port = await lima.sshPort(instance);
 	const control = socatListen(paths.control, `TCP:127.0.0.1:${port}`);
 	await writeAtomic(paths.ready, `${port}\n`);
 
@@ -685,21 +657,4 @@ export async function runInside(
 	control.kill("SIGKILL");
 	egress.kill("SIGKILL");
 	return 0;
-}
-
-/** Reassigned on every `limactl start`, so it is read after the VM is up. */
-async function sshPort(instance: string): Promise<number> {
-	const { code, stdout, stderr } = await capture("limactl", [
-		"list",
-		"--format",
-		"{{.SSHLocalPort}}",
-		instance,
-	]);
-	const port = Number(stdout.trim());
-	if (code !== 0 || !Number.isInteger(port) || port <= 0) {
-		throw new Error(
-			`cannot read the ssh port of ${instance}: ${stderr.trim()}`,
-		);
-	}
-	return port;
 }

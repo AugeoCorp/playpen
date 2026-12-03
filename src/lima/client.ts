@@ -117,6 +117,22 @@ export async function readConfig(name: string): Promise<string | undefined> {
 	);
 }
 
+/**
+ * The port Lima forwards to the guest's ssh, reassigned on every start, so
+ * read once the instance is up. From the `ssh.config` Lima (2.2.0) writes on
+ * each start rather than `limactl list`, which stats every mount's location
+ * and so fails on a dead masking view and blocks on a hung one.
+ */
+export async function sshPort(name: string): Promise<number> {
+	const path = join(limaHome(), name, "ssh.config");
+	const config = await readFile(path, "utf8");
+	const port = Number(/^\s*Port (\d+)$/m.exec(config)?.[1]);
+	if (!Number.isInteger(port) || port <= 0) {
+		throw new Error(`cannot read the ssh port of ${name}: no Port in ${path}`);
+	}
+	return port;
+}
+
 /** Takes effect when the instance next boots; Lima refuses a running one. */
 export async function setMemory(name: string, gib: number): Promise<void> {
 	assertOurs("edit", name);

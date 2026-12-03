@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { runScript, sshThroughControl } from "./client.ts";
+import { type TestContext, test } from "node:test";
+import { runScript, sshPort, sshThroughControl } from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -64,4 +64,47 @@ test("a guest script runs from /, so Lima never resolves a share's location to p
 		"--workdir=/",
 		"box",
 	]);
+});
+
+/** An instance directory holding `ssh.config` as Lima wrote it on start. */
+async function instanceWithSshConfig(
+	t: TestContext,
+	config: string,
+): Promise<string> {
+	const home = await mkdtemp(join(tmpdir(), "playpen-lima-home-"));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	const saved = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(() => {
+		process.env.LIMA_HOME = saved;
+	});
+	await mkdir(join(home, "playpen-api-ab12"));
+	await writeFile(join(home, "playpen-api-ab12", "ssh.config"), config);
+	return "playpen-api-ab12";
+}
+
+test("the ssh port is read from the ssh.config Lima writes on start", async (t) => {
+	const instance = await instanceWithSshConfig(
+		t,
+		[
+			"Host lima-playpen-api-ab12",
+			'  IdentityFile "/home/ana/.lima/_config/user"',
+			"  User ana",
+			"  Hostname 127.0.0.1",
+			"  Port 35265",
+			"",
+		].join("\n"),
+	);
+	assert.equal(await sshPort(instance), 35265);
+});
+
+test("an ssh.config with no port is refused, naming the file, rather than read as port 0", async (t) => {
+	const instance = await instanceWithSshConfig(
+		t,
+		"Host lima-playpen-api-ab12\n  Hostname 127.0.0.1\n",
+	);
+	await assert.rejects(
+		sshPort(instance),
+		/no Port in .*playpen-api-ab12\/ssh\.config/,
+	);
 });

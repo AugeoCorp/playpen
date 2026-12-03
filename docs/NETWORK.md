@@ -195,9 +195,16 @@ location, and on a dead one reads no pids and kills nothing. Then a force stop
 through `lima.stop`, tried again each pass until it works. The helper's own
 guest commands run with `--workdir /`: without one, Lima resolves each mount's
 location on the host to pick the guest's directory, and a hung view would block
-them. A `start` that finds the VM running with its view gone, which can only
-happen while no helper watched, stops the VM and boots it fresh, since qemu
-holds the dead mount and no new view would reach the guest.
+them. A view that exits or hangs while no helper watches -- the helper was
+killed first -- leaves its dead mount for Lima to fail on: the VM no longer
+reads as running, and `limactl stop -f` kills nothing while qemu runs on. So
+`start`, finding no live helper, checks a view still mounted before it asks Lima
+anything: one whose process is gone, or that has not answered a stat in 15 s, is
+handled as the helper handles it -- the reason, the abort and kill of a hung
+one, the lazy unmount -- and then the VM is force stopped if its `qemu.pid` is
+still qemu. A `start` that finds the VM running with its view gone and
+unmounted, which can only happen while no helper watched, stops the VM and boots
+it fresh, since qemu holds the dead mount and no new view would reach the guest.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
@@ -252,12 +259,14 @@ longer running on its own and exits, tearing the fence down behind it. It polls
 every few seconds, reading Lima's `qemu.pid` and asking /proc whether that is
 still qemu, as `fenceStatus` does, rather than `limactl list`, which stats every
 mount's location on the host: a dead masking view would read there as a stopped
-VM, and a hung one would block the poll. Teardown is then: gatekeeper closed,
-both sockets removed, its own record file deleted, and `killFenceLeftovers`
-(`src/network/fence.ts`) `pkill -9 -f`s anything still matching the sandbox's
-`egress.sock` path, its `control.sock` path, or `__net-inside <sandbox> ` -- so
-nothing from this fence outlives the VM, including inside socats a killed helper
-left running for a reattach that never came.
+VM, and a hung one would block the poll. The inside half reads the guest's ssh
+port for `control.sock` from the `ssh.config` Lima writes on each start, for the
+same reason. Teardown is then: gatekeeper closed, both sockets removed, its own
+record file deleted, and `killFenceLeftovers` (`src/network/fence.ts`)
+`pkill -9 -f`s anything still matching the sandbox's `egress.sock` path, its
+`control.sock` path, or `__net-inside <sandbox> ` -- so nothing from this fence
+outlives the VM, including inside socats a killed helper left running for a
+reattach that never came.
 
 **If the helper is killed** -- a crash, a `kill -9`, the host running out of
 memory -- nothing holds the fence's namespace open but qemu and the Lima

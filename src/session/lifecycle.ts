@@ -11,17 +11,26 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
-import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
+import {
+	bringUp,
+	fenceStatus,
+	liveHelper,
+	qemuRunning,
+} from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
 	NO_EGRESS_ADVICE,
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView, prepareView } from "../share/platform.ts";
+import { liveView, mountedView, prepareView } from "../share/platform.ts";
 import {
+	abandonView,
 	readStopReason,
 	sharesViewAsProject,
+	VIEW_PROBE_TIMEOUT_MS,
+	type View,
+	type ViewFailure,
 	viewPaths,
 	writeStopReason,
 	writeViewRequest,
@@ -573,6 +582,7 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
+	await stopOnFailedView(sb);
 	await sayWhyStopped(sb);
 	await writeStopReason(sb.sandbox, undefined);
 	const found = await lima.get(sb.instance);
@@ -691,6 +701,38 @@ async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 	if (reason === undefined) return false;
 	console.error(reason);
 	return true;
+}
+
+/**
+ * A view that exits or hangs while no helper watches leaves its mount at the
+ * mountpoint, and Lima's inspect stats every mount's location: the VM then
+ * does not read as running, and `limactl stop -f` reads no pids and kills
+ * nothing, though qemu may still run. So this comes before anything asks
+ * Lima, and goes by qemu's pid. The reason is left for `sayWhyStopped`, as
+ * the helper leaves it. A live helper does all of this itself.
+ */
+async function stopOnFailedView(sb: Sandbox): Promise<void> {
+	if ((await liveHelper(sb.sandbox)) !== null) return;
+	const view = await mountedView(sb.sandbox);
+	if (view === undefined) return;
+	const failure = await viewFailure(view);
+	if (failure === undefined) return;
+	await abandonView(sb.sandbox, view, failure);
+	if (await qemuRunning(sb.instance)) await lima.stop(sb.instance, true);
+}
+
+/** One probe, given as long as the helper gives one. */
+async function viewFailure(view: View): Promise<ViewFailure | undefined> {
+	if (!(await view.alive())) return "exited";
+	let timer: NodeJS.Timeout | undefined;
+	const hung = new Promise<ViewFailure>((resolve) => {
+		timer = setTimeout(() => resolve("hung"), VIEW_PROBE_TIMEOUT_MS);
+	});
+	try {
+		return await Promise.race([view.probe().then(() => undefined), hung]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**

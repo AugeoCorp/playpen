@@ -55,6 +55,41 @@ export interface Share {
 	): Promise<View>;
 	/** The view this sandbox's last helper mounted, if it still runs. */
 	liveView(sandbox: string): Promise<View | undefined>;
+	/**
+	 * The view this sandbox's last helper mounted, while its mount is still at
+	 * the mountpoint, whether or not it still runs.
+	 */
+	mountedView(sandbox: string): Promise<View | undefined>;
+}
+
+/** How long the view may take to answer a stat before it counts as hung. */
+export const VIEW_PROBE_TIMEOUT_MS = 15_000;
+
+export type ViewFailure = "exited" | "hung";
+
+/** Written before the stop, which can fail, so they say it was begun. */
+export const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
+	exited: "playpen is stopping the VM: the masking view exited",
+	hung: "playpen is stopping the VM: the masking view stopped responding",
+};
+
+/**
+ * Done once: a dead view's FUSE connection number goes to the next mount, so
+ * aborting it again could cut off someone else's. The reason comes first, so
+ * the session whose shell the stop ends finds it. The view goes before the VM:
+ * a thread blocked on a hung view, qemu's included, stays unkillable until it
+ * is gone, and its mount has to be off the mountpoint for the stop to work at
+ * all, since `limactl stop -f` (Lima 2.2.0, `store.Inspect`) stats every
+ * mount's location and, when that fails, kills nothing.
+ */
+export async function abandonView(
+	sandbox: string,
+	view: View,
+	failure: ViewFailure,
+): Promise<void> {
+	await writeStopReason(sandbox, VIEW_STOP_REASONS[failure]);
+	if (failure === "hung") await view.kill();
+	await view.stop();
 }
 
 export interface ViewPaths {

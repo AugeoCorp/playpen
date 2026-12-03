@@ -17,3 +17,8 @@ export async function startView(): Promise<View> {
 export async function liveView(): Promise<View | undefined> {
 	return undefined;
 }
+
+/** Nothing on macOS mounts a view, so none is ever left mounted. */
+export async function mountedView(): Promise<View | undefined> {
+	return undefined;
+}
