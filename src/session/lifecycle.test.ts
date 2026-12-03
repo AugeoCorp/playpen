@@ -1074,6 +1074,37 @@ test("removing a sandbox stops a masking view its killed helper left running", a
 	]);
 });
 
+test("removing a sandbox forgets why its helper stopped the VM, so a new sandbox for the project does not say it", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	await mkdir(shareDirOf(sb), { recursive: true });
+	await writeFile(
+		join(shareDirOf(sb), "stopped"),
+		"playpen is stopping the VM: the masking view exited\n",
+	);
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	exists = false;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.deepEqual(
+		lines.filter((line) => line.startsWith("playpen is stopping")),
+		[],
+	);
+});
+
+test("removing a sandbox keeps its Claude history on the host", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	const transcript = join(historyDirOf(sb), "-project", "session.jsonl");
+	await mkdir(dirname(transcript), { recursive: true });
+	await writeFile(transcript, "written by the guest");
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	assert.equal(await readFile(transcript, "utf8"), "written by the guest");
+});
+
 /** A stopped sandbox from before the history mount: its lima.yaml mounts the project alone. */
 async function stoppedFromBeforeTheMount(sb: Sandbox): Promise<void> {
 	await mkdir(join(limaHome, sb.instance), { recursive: true });

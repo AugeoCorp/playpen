@@ -829,5 +829,6 @@ export async function destroy(sb: Sandbox): Promise<void> {
 	// Its helper stops it once the VM is gone; this covers a helper that was
 	// killed first.
 	await (await liveView(sb.sandbox))?.stop();
+	await writeStopReason(sb.sandbox, undefined);
 	await store.remove(sb.sandbox);
 }
