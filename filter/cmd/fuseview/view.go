@@ -19,6 +19,10 @@ import (
 // automatic numbers at 1<<63.
 const placeholderInodes = uint64(1) << 62
 
+// deletedSuffix is what /proc puts after the last name of a file with no
+// links left.
+const deletedSuffix = " (deleted)"
+
 // view is one mounted project: its rules and the host directory behind it.
 type view struct {
 	rules mask.Rules
@@ -132,7 +136,7 @@ func (v *view) openDirectory(relative string) (int, syscall.Errno) {
 }
 
 // relative names an open file's project path. The second result is false
-// for a file outside the project.
+// for a file outside the project. A deleted file follows its last name.
 func (v *view) relative(fd int) (string, bool, error) {
 	rootPath, err := os.Readlink(descriptorPath(v.root))
 	if err != nil {
@@ -141,6 +145,13 @@ func (v *view) relative(fd int) (string, bool, error) {
 	hostPath, err := os.Readlink(descriptorPath(fd))
 	if err != nil {
 		return "", false, err
+	}
+	var host unix.Stat_t
+	if err := unix.Fstat(fd, &host); err != nil {
+		return "", false, err
+	}
+	if host.Nlink == 0 {
+		hostPath = strings.TrimSuffix(hostPath, deletedSuffix)
 	}
 	if hostPath == rootPath {
 		return ".", true, nil
