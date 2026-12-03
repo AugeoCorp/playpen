@@ -11,7 +11,6 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
-import { entryPattern } from "../lima/entry.ts";
 import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
@@ -22,6 +21,7 @@ import { confirm } from "../prompt.ts";
 import { liveView, prepareView } from "../share/platform.ts";
 import {
 	readStopReason,
+	sharesViewAsProject,
 	viewPaths,
 	writeStopReason,
 	writeViewRequest,
@@ -122,7 +122,7 @@ async function loadConfig(sb: Sandbox): Promise<{
 	if (rejected.length > 0) {
 		throw new Error(
 			`cannot honour these \`masked\` entries, so the guest would read them: ${rejected.map((bad) => escapeUnshowable(JSON.stringify(bad))).join(", ")}\n` +
-				"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs",
+				"  each entry must be one path inside the project, relative to it: no leading /, no .., no globs, no leading or trailing spaces",
 		);
 	}
 	for (const bad of rejectedMounts) {
@@ -455,12 +455,10 @@ async function historyOnVmDisk(sb: Sandbox): Promise<boolean> {
 /**
  * Whether Lima shares the masking view as the project, from what it was given
  * when the clone was made. That, not the config, decides whether a view runs.
- * The whole entry is matched, in either spacing, so a read-only mount that
- * names the view's path does not count.
  */
 async function sharesView(sb: Sandbox): Promise<boolean> {
 	const yaml = await lima.readConfig(sb.instance);
-	return yaml !== undefined && entryPattern(projectShare(sb, true)).test(yaml);
+	return yaml !== undefined && sharesViewAsProject(yaml, sb.sandbox, sb.cwd);
 }
 
 const HISTORY_ON_VM_DISK = [
@@ -512,11 +510,11 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
-	const viewed = await sharesView(sb);
-	if (viewed) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		viewed ? { project: sb.cwd, masked: template.masks } : undefined,
+		template.masks.length > 0
+			? { project: sb.cwd, masked: template.masks }
+			: undefined,
 	);
 	await fenced(sb, {
 		// A port or a secret's host is a grant, so writing it once is enough.
@@ -577,12 +575,14 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	await sayWhyStopped(sb);
 	await writeStopReason(sb.sandbox, undefined);
-	const existing = await lima.get(sb.instance);
+	const found = await lima.get(sb.instance);
+	const template = found ? await renderTemplate(sb) : undefined;
+	// Read again: loading the config can wait on its trust prompt for as long as
+	// the person takes, and a VM that stopped meanwhile is checked as stopped.
+	const existing = found && (await lima.get(sb.instance));
 
 	let rebuilding = false;
-	let template: Template | null = null;
-	if (existing) {
-		template = await renderTemplate(sb);
+	if (existing && template) {
 		const reason =
 			(await changedTemplate(sb, template)) ??
 			(await changedMounts(sb, template)) ??
@@ -600,8 +600,11 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			// Before the VM is touched, as for a new sandbox below: a view that
+			// cannot be built would leave nothing to start.
+			if (template.masks.length > 0) await prepareView();
+			await checkMasksInView(sb, existing, template.masks);
 			const instance = await stopWithoutView(sb, existing);
-			await checkMasksInView(sb, instance, template.masks);
 			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(instance, template.memory);
 			// In every other state, including a sandbox that is already up: a

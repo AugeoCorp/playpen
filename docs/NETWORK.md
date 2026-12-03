@@ -158,8 +158,10 @@ since qemu and the inside relays were never the helper's children to lose.
 
 **The helper also runs a masked project's view** (`src/share/`), since it is the
 one process that lives as long as the VM, outside bwrap. `start` asks for one in
-`share.json` beside the policy, naming the project and its masks, and only when
-the clone's `lima.yaml` shares the view's mountpoint. The helper mounts the view
+`share.json` beside the policy, naming the project and its masks, whenever the
+project has any. The helper reads the clone's `lima.yaml` as Lima will boot it,
+and refuses a fresh boot whose `lima.yaml` does not share the view as the
+project, since the guest would read the masked paths. The helper mounts the view
 before it spawns the inside half -- qemu shares whatever is at the mountpoint
 when it starts, and bwrap copies the host's mounts as it makes the namespace --
 and stops it after the VM is gone. Killing the helper leaves the view running

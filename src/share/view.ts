@@ -4,7 +4,7 @@ import { z } from "zod";
 import { shareDir } from "../config.ts";
 import { writeAtomic } from "../fs.ts";
 import { describeIssue } from "../issue.ts";
-import { entryStartPattern } from "../lima/entry.ts";
+import { entryPattern, entryStartPattern } from "../lima/entry.ts";
 import { assertSandboxName } from "../session/identity.ts";
 import { ownerSchema } from "../session/proc.ts";
 
@@ -15,8 +15,8 @@ import { ownerSchema } from "../session/proc.ts";
  * reads a masked path. A project with no masks has no view: Lima shares the
  * project itself.
  *
- * `playpen start` asks for one in `share.json`, as it asks for a network
- * policy in `policy.json`, and the network helper runs it: the helper already
+ * `playpen start` names the masks in `share.json`, as it asks for a network
+ * policy in `policy.json`, and the network helper runs the view: the helper already
  * lives as long as the VM, outside bwrap, and reattaches when it is restarted.
  */
 export interface View {
@@ -93,7 +93,11 @@ const viewRequest = z.object(
 
 export type ViewRequest = z.infer<typeof viewRequest>;
 
-/** No request means the sandbox shares the project itself. */
+/**
+ * The project's masks, asked for whenever it has any, whatever the clone
+ * shares: the helper reads lima.yaml as Lima boots it and either mounts a view
+ * of them or refuses the boot. No request means a project with no masks.
+ */
 export async function writeViewRequest(
 	sandbox: string,
 	request: ViewRequest | undefined,
@@ -145,6 +149,23 @@ export function namesViewMount(limaYaml: string, sandbox: string): boolean {
 	return entryStartPattern({ location: viewPaths(sandbox).mount }).test(
 		limaYaml,
 	);
+}
+
+/**
+ * Whether the clone's lima.yaml has Lima share this sandbox's view as the
+ * project, the whole entry as `mountsFor` in session/lifecycle.ts writes it, so
+ * a read-only mount that names the view's path does not count.
+ */
+export function sharesViewAsProject(
+	limaYaml: string,
+	sandbox: string,
+	project: string,
+): boolean {
+	return entryPattern({
+		location: viewPaths(sandbox).mount,
+		mountPoint: project,
+		writable: true,
+	}).test(limaYaml);
 }
 
 /**

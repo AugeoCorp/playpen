@@ -72,10 +72,20 @@ describe("viewForBoot()", () => {
 		);
 	}
 
+	const SHARES_PROJECT = { location: "/home/me/api", writable: true };
+	/** A function: the view's path depends on the data directory each test sets. */
+	function sharesView(): object {
+		return {
+			location: viewPaths(SANDBOX).mount,
+			mountPoint: "/home/me/api",
+			writable: true,
+		};
+	}
+
 	describe("when no view is asked for", () => {
 		describe("with a clone that shares the project itself", () => {
 			beforeEach(async () => {
-				await cloneShares({ location: "/home/me/api", writable: true });
+				await cloneShares(SHARES_PROJECT);
 			});
 
 			it("boots with no view", async () => {
@@ -87,11 +97,7 @@ describe("viewForBoot()", () => {
 
 		describe("with a clone that shares the view's mountpoint", () => {
 			beforeEach(async () => {
-				await cloneShares({
-					location: viewPaths(SANDBOX).mount,
-					mountPoint: "/home/me/api",
-					writable: true,
-				});
+				await cloneShares(sharesView());
 			});
 
 			it("refuses rather than show the guest an empty directory, saying how to rebuild", async () => {
@@ -105,7 +111,32 @@ describe("viewForBoot()", () => {
 		});
 	});
 
+	describe("when masks are asked for and the clone shares the project itself", () => {
+		beforeEach(async () => {
+			await cloneShares(SHARES_PROJECT);
+		});
+
+		it("refuses a fresh boot, since the guest would read the masked paths, saying how to rebuild", async () => {
+			await assert.rejects(viewForBoot(SANDBOX, INSTANCE, REQUEST, false), {
+				message:
+					`${INSTANCE} shares the project directly, so its masked paths would be readable\n` +
+					"  rebuild it: playpen remove --yes && playpen start",
+			});
+			assert.deepEqual(calls, []);
+		});
+
+		it("reattaches to a VM already running that way with no view, leaving start's warning to say so", async () => {
+			const view = await viewForBoot(SANDBOX, INSTANCE, REQUEST, true);
+			assert.equal(view, undefined);
+			assert.deepEqual(calls, []);
+		});
+	});
+
 	describe("when the VM boots fresh", () => {
+		beforeEach(async () => {
+			await cloneShares(sharesView());
+		});
+
 		it("starts a view of the project with the requested masks", async () => {
 			await viewForBoot(SANDBOX, INSTANCE, REQUEST, false);
 			assert.deepEqual(calls, [
@@ -129,6 +160,10 @@ describe("viewForBoot()", () => {
 	});
 
 	describe("when reattaching to a running VM", () => {
+		beforeEach(async () => {
+			await cloneShares(sharesView());
+		});
+
 		describe("with its view still running", () => {
 			beforeEach(() => {
 				running = viewWith([".env"], "old");

@@ -8,6 +8,7 @@ import { liveView, startView } from "../share/platform.ts";
 import {
 	namesViewMount,
 	readViewRequest,
+	sharesViewAsProject,
 	type View,
 	type ViewRequest,
 	writeStopReason,
@@ -324,6 +325,11 @@ export async function runHelper(
  * fresh boot first stops any view a killed helper left running, whose masks
  * may since have changed. With no view asked for, a clone that shares the
  * mountpoint is refused rather than shown an empty directory.
+ *
+ * The last check before Lima boots, from the lima.yaml it boots from: a
+ * project with masks whose clone does not share the view is never booted,
+ * since the guest would read its masked paths. A VM already running that way
+ * is reattached to without a view; `start` warns about it.
  */
 export async function viewForBoot(
 	sandbox: string,
@@ -331,8 +337,8 @@ export async function viewForBoot(
 	request: ViewRequest | undefined,
 	reattach: boolean,
 ): Promise<View | undefined> {
+	const limaYaml = await lima.readConfig(instance);
 	if (request === undefined) {
-		const limaYaml = await lima.readConfig(instance);
 		if (limaYaml !== undefined && namesViewMount(limaYaml, sandbox)) {
 			throw new Error(
 				`${instance} shares the masking view's mountpoint, but no view was asked for, so the guest would see an empty directory\n` +
@@ -340,6 +346,16 @@ export async function viewForBoot(
 			);
 		}
 		return undefined;
+	}
+	if (
+		limaYaml === undefined ||
+		!sharesViewAsProject(limaYaml, sandbox, request.project)
+	) {
+		if (reattach) return undefined;
+		throw new Error(
+			`${instance} shares the project directly, so its masked paths would be readable\n` +
+				"  rebuild it: playpen remove --yes && playpen start",
+		);
 	}
 	const running = await liveView(sandbox);
 	if (reattach) {
