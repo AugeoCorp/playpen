@@ -115,6 +115,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
     after the host moves it onto a masked path or out of the project. The
     guest's own kernel may still serve its cached copy of the old contents, and
     the guest's writes never reach the host.
+  - The guest can never read a masked path. A guest write, truncate or attribute
+    change that races the host renaming that same file onto a masked path can
+    land; the guest still can't read it back.
 - Over each placeholder the guest binds its own writable copy, a file or a
   directory to match. It starts empty, lives on the VM's disk rather than the
   slow 9p share, and survives stop and start. Host and guest keep separate

@@ -122,7 +122,8 @@ func (n *node) Getattr(ctx context.Context, handle fs.FileHandle, out *fuse.Attr
 // the inode the walk found, once it passes the guard. For a symlink that is
 // the symlink itself, as for lchown(2): a change of mode is not supported
 // and a truncation is invalid. It guards again after the change, as Write
-// does, so one that raced a rename onto a masked path is refused.
+// does; a change that raced a rename onto a masked path has already landed
+// when that guard refuses it.
 func (n *node) Setattr(ctx context.Context, handle fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	var fd int
 	if open, ok := handle.(*file); ok {
