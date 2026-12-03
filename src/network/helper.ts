@@ -395,11 +395,11 @@ export function superviseView(
 }
 
 /**
- * One pass of the supervisor. A view that has exited, hung or lost its
- * connection leaves the guest without its project, so the VM is stopped and
- * the reason left for the next session to say. The supervisor runs a pass
- * only while qemu runs, so the reason is true. What fails of taking the view
- * down or stopping the VM is tried again on the next pass.
+ * One pass of the supervisor. A view that has exited or hung leaves the guest
+ * without its project, so the VM is stopped and the reason left for the next
+ * session to say. The supervisor runs a pass only while qemu runs, so the
+ * reason is true. What fails of taking the view down or stopping the VM is
+ * tried again on the next pass.
  *
  * The probe is a child process, since a stat from here would hold one of
  * Node's few threadpool threads for as long as the view hangs. One runs at a
@@ -413,13 +413,11 @@ export function viewCheck(
 	stopVm: () => Promise<void>,
 ): () => Promise<void> {
 	let probingSince: number | undefined;
-	let connectionGone = false;
 	let failure: ViewFailure | undefined;
 	let abandoned = false;
 
 	async function failed(): Promise<ViewFailure | undefined> {
 		if (!(await view.alive())) return "exited";
-		if (connectionGone) return "hung";
 		if (probingSince !== undefined)
 			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
 				? "hung"
@@ -427,12 +425,8 @@ export function viewCheck(
 		probingSince = performance.now();
 		void view
 			.probe()
-			.then(
-				(answered) => {
-					connectionGone = !answered;
-				},
-				(err: unknown) =>
-					say(`warning: could not probe the masking view: ${err}`),
+			.catch((err: unknown) =>
+				say(`warning: could not probe the masking view: ${err}`),
 			)
 			.finally(() => {
 				probingSince = undefined;

@@ -46,7 +46,7 @@ mock.module("./mountinfo.ts", {
 	},
 });
 
-const { liveView, mountedView, startView } = await import("./fuseview.ts");
+const { liveView, startView } = await import("./fuseview.ts");
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
@@ -97,22 +97,6 @@ echo "fuseview: cannot mount" >&2
 exit 1
 `;
 
-/** `stat` on a view whose process died: its message only in the C locale. */
-const STAT_FINDS_CONNECTION_GONE = `#!/bin/sh
-if [ "$LC_ALL" = C ]; then
-  echo "stat: cannot read file system information for '$2': Transport endpoint is not connected" >&2
-else
-  echo "stat: Dateisysteminformationen für '$2' können nicht gelesen werden: Der Transportendpunkt ist nicht verbunden" >&2
-fi
-exit 1
-`;
-
-/** `stat` on a view whose connection was aborted through fusectl. */
-const STAT_FINDS_CONNECTION_ABORTED = `#!/bin/sh
-echo "stat: cannot read file system information for '$2': Software caused connection abort" >&2
-exit 1
-`;
-
 /** `stat` on a hung view: it never returns. */
 const STAT_HANGS = `#!/bin/sh
 echo $$ > "$(dirname "$0")/../stat.pid"
@@ -126,11 +110,6 @@ function processesAndPipesHeld(): number {
 		.filter((resource) => resource === "ProcessWrap" || resource === "PipeWrap")
 		.length;
 }
-
-const STAT_IS_REFUSED = `#!/bin/sh
-echo "stat: cannot read file system information for '$2': Permission denied" >&2
-exit 1
-`;
 
 const SANDBOX = "project-0123abcd";
 
@@ -377,46 +356,6 @@ describe("fuseview", () => {
 		});
 	});
 
-	describe("mountedView()", () => {
-		describe("without a view ever started", () => {
-			it("finds none", async () => {
-				assert.equal(await mountedView(SANDBOX), undefined);
-			});
-		});
-
-		describe("with a view that was stopped", () => {
-			beforeEach(async () => {
-				await fake(SERVES);
-				await (await startView(SANDBOX, "/home/me/api", [".env"])).stop();
-			});
-
-			it("finds none", async () => {
-				assert.equal(await mountedView(SANDBOX), undefined);
-			});
-		});
-
-		describe("with a view killed so that its mount is left behind", () => {
-			beforeEach(async () => {
-				await fake(SERVES);
-				await startView(SANDBOX, "/home/me/api", [".env"]);
-				const record = await readViewRecord(SANDBOX);
-				process.kill(record?.pid ?? 0, "SIGKILL");
-				await writeFile(join(root, "events"), "");
-			});
-
-			it("finds it, no longer running", async () => {
-				const view = await mountedView(SANDBOX);
-				assert.ok(view !== undefined, "no view was found");
-				assert.equal(await view.alive(), false);
-			});
-
-			it("finds one whose stop unmounts what it left, lazily", async () => {
-				await (await mountedView(SANDBOX))?.stop();
-				assert.deepEqual(await events(), [`fusermount3 -u -z ${mountpoint()}`]);
-			});
-		});
-	});
-
 	describe("probe()", () => {
 		let view: View;
 
@@ -445,18 +384,8 @@ describe("fuseview", () => {
 			await chmod(join(root, "bin", "stat"), 0o755);
 		}
 
-		it("answers true for a view that answers its stat", async () => {
-			assert.equal(await view.probe(), true);
-		});
-
-		it("answers false for a view whose connection is gone, read in the C locale", async () => {
-			await statSays(STAT_FINDS_CONNECTION_GONE);
-			assert.equal(await view.probe(), false);
-		});
-
-		it("answers false for a view whose connection was aborted", async () => {
-			await statSays(STAT_FINDS_CONNECTION_ABORTED);
-			assert.equal(await view.probe(), false);
+		it("answers once the view answers its stat", async () => {
+			await view.probe();
 		});
 
 		it("leaves nothing holding this process open while its stat hangs on the view", async () => {
@@ -471,11 +400,6 @@ describe("fuseview", () => {
 				process.kill(pid, "SIGKILL");
 				await probing;
 			}
-		});
-
-		it("rejects with stat's complaint when the stat fails for any other reason", async () => {
-			await statSays(STAT_IS_REFUSED);
-			await assert.rejects(view.probe(), /Permission denied/);
 		});
 	});
 

@@ -1,6 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
-import type { Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
@@ -80,14 +79,6 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 	return viewOf(sandbox, record);
 }
 
-/** Read from mountinfo, which a dead or hung mount does not block. */
-export async function mountedView(sandbox: string): Promise<View | undefined> {
-	const record = await readViewRecord(sandbox);
-	if (record === undefined) return undefined;
-	if ((await mountAt(viewPaths(sandbox).mount)) === undefined) return undefined;
-	return viewOf(sandbox, record);
-}
-
 /**
  * Resolves on fuseview's `ready`, and lets go of it then: nothing more comes
  * on its stdout, and the helper must be able to exit while it runs.
@@ -146,44 +137,17 @@ function viewOf(sandbox: string, record: ViewRecord): View {
 }
 
 /**
- * What `stat` says, in the C locale, when the kernel finds a FUSE connection
- * gone: its view died (ENOTCONN), or it was aborted (ECONNABORTED). Any other
- * failure is not the view's answer, and a slow view gives none.
- */
-const CONNECTION_GONE = [
-	"Transport endpoint is not connected",
-	"Software caused connection abort",
-];
-
-/**
  * Unreferenced, so a stat that never returns from a hung view does not hold
  * this process open once it is otherwise done.
  */
-function probe(mountpoint: string): Promise<boolean> {
+function probe(mountpoint: string): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("stat", ["--file-system", mountpoint], {
-			env: { ...process.env, LC_ALL: "C" },
-			stdio: ["ignore", "ignore", "pipe"],
+			stdio: "ignore",
 		});
 		child.unref();
-		const stderr = child.stderr;
-		if (stderr === null) {
-			reject(new Error("stat: no stderr pipe was created"));
-			return;
-		}
-		(stderr as Socket).unref();
-		let said = "";
-		stderr.setEncoding("utf8");
-		stderr.on("data", (chunk: string) => {
-			said += chunk;
-		});
 		child.on("error", reject);
-		child.on("close", (code) => {
-			if (code === 0) resolve(true);
-			else if (CONNECTION_GONE.some((text) => said.includes(text)))
-				resolve(false);
-			else reject(new Error(said.trim() || `stat exited ${code}`));
-		});
+		child.on("close", () => resolve());
 	});
 }
 

@@ -14,8 +14,8 @@ const HOUR_MS = 3_600_000;
 let calls: string[];
 let probes: number;
 let alive: boolean;
-/** Answers the probe in flight, true while its connection holds; until then it hangs. */
-let answer: (answered: boolean) => void;
+/** Answers the probe in flight; until then it hangs. */
+let answer: () => void;
 /** Settles the probe in flight as a stat that could not run at all. */
 let probeFails: (err: Error) => void;
 /** How many more times taking the view's mount off the mountpoint fails. */
@@ -100,7 +100,7 @@ describe("viewCheck()", () => {
 	describe("with a view that answers", () => {
 		beforeEach(async () => {
 			await checkView();
-			answer(true);
+			answer();
 			await setImmediate();
 			monotonic += VIEW_PROBE_TIMEOUT_MS + 1;
 			await checkView();
@@ -134,30 +134,6 @@ describe("viewCheck()", () => {
 
 		it("writes the reason before the stop that ends the session's shell", () => {
 			assert.equal(reasonBeforeStop, true);
-		});
-	});
-
-	describe("when the probe finds the view's connection gone, with its process still running", () => {
-		beforeEach(async () => {
-			await checkView();
-			answer(false);
-			await setImmediate();
-			await checkView();
-		});
-
-		it("kills the view and takes its mount off the mountpoint before it stops the VM, without waiting out the timeout", () => {
-			assert.deepEqual(calls, [
-				"kill the view",
-				"stop the view",
-				"stop the VM",
-			]);
-		});
-
-		it("leaves the reason for the next session", async () => {
-			assert.equal(
-				await stopReason(),
-				"playpen is stopping the VM: the masking view stopped responding\n",
-			);
 		});
 	});
 

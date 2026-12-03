@@ -11,27 +11,17 @@ import {
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
 import { entryPattern } from "../lima/entry.ts";
-import {
-	bringUp,
-	fenceStatus,
-	liveHelper,
-	qemuRunning,
-} from "../network/fence.ts";
+import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
 	NO_EGRESS_ADVICE,
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView, mountedView, prepareView } from "../share/platform.ts";
+import { liveView, prepareView } from "../share/platform.ts";
 import {
-	abandonView,
 	readStopReason,
 	sharesViewAsProject,
-	VIEW_PROBE_TIMEOUT_MS,
-	VIEW_STOP_REASONS,
-	type View,
-	type ViewFailure,
 	viewPaths,
 	writeStopReason,
 	writeViewRequest,
@@ -558,14 +548,9 @@ export interface Running {
  * arrives at the gatekeeper. Every start of a sandbox goes through `bringUp`;
  * the one VM started any other way is the base image while it is baked
  * (image/bake.ts), which has no project policy to apply and nothing running
- * in it but the build. Only a VM that `boots` here runs a new view; one
- * already up keeps the view it has, so it needs nothing prepared.
+ * in it but the build.
  */
-async function startFenced(
-	sb: Sandbox,
-	template: Template,
-	boots: boolean,
-): Promise<void> {
+async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
 	await writeViewRequest(
 		sb.sandbox,
@@ -630,7 +615,9 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
-	await readyForLima(sb);
+	// Said once, whoever stopped the VM.
+	await sayWhyStopped(sb);
+	await writeStopReason(sb.sandbox, undefined);
 	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
@@ -654,25 +641,21 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
-			const lost = await lostView(sb, existing);
-			const boots = lost || !lima.isRunning(existing);
 			// Before the VM is touched, as for a new sandbox below, so a view that
 			// cannot be built leaves the instance as it was. Only for a boot: a
 			// start that attaches to a running VM runs nothing new.
-			if (boots && template.masks.length > 0) await prepareView();
-			// Before the share moves, which only moves for a stopped VM: one
-			// running on a view that is gone is stopped here, and so moved too.
-			const instance = lost ? await stopWithoutView(sb, existing) : existing;
-			await moveProjectShare(sb, instance, template.masks);
-			await checkMasksInView(sb, instance, template.masks);
-			if (!lima.isRunning(instance)) await history.makeHostDir(sb.sandbox);
-			await applyMemory(instance, template.memory);
+			if (!lima.isRunning(existing) && template.masks.length > 0)
+				await prepareView();
+			await moveProjectShare(sb, existing, template.masks);
+			await checkMasksInView(sb, existing, template.masks);
+			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
+			await applyMemory(existing, template.memory);
 			// In every other state, including a sandbox that is already up: a
 			// stopped VM is started, one that survived its helper gets another
 			// gatekeeper, and a running one has its policy rewritten, which is
 			// what its helper reads to decide on -- so a list tightened since it
 			// started takes effect without a restart.
-			await startFenced(sb, template, boots);
+			await startFenced(sb, template);
 			await applyMasks(sb, template.masks);
 			await history.prepareGuest(sb.instance);
 			await store.touch(sb.sandbox);
@@ -709,7 +692,7 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 		if (current.memory !== undefined) {
 			await lima.setMemory(sb.instance, current.memory);
 		}
-		await startFenced(sb, current, true);
+		await startFenced(sb, current);
 	} catch (err) {
 		await lima
 			.remove(sb.instance)
@@ -745,102 +728,12 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	return { created: true, setupOk, setup: current.setup };
 }
 
-/**
- * Before anything asks Lima about the sandbox, in `start`, `stop` and
- * `remove`: Lima cannot inspect an instance whose dead view is still at a
- * mount's location, and blocks on a hung one. The reason the VM stopped is
- * said once, whoever stopped it.
- */
-async function readyForLima(sb: Sandbox): Promise<void> {
-	await stopOnFailedView(sb);
-	await sayWhyStopped(sb);
-	await writeStopReason(sb.sandbox, undefined);
-}
-
 /** Says why the network helper stopped the VM, and whether it did. */
 async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
 	const reason = await readStopReason(sb.sandbox);
 	if (reason === undefined) return false;
 	console.error(reason);
 	return true;
-}
-
-/**
- * A view that exits or hangs while no helper watches leaves its mount at the
- * mountpoint, and Lima's inspect stats every mount's location: the VM then
- * does not read as running, and `limactl stop -f` reads no pids and kills
- * nothing, though qemu may still run. So this goes by qemu's pid. The reason
- * is left for `sayWhyStopped`, as the helper leaves it, and only while qemu
- * runs. A live helper does all of this itself.
- */
-async function stopOnFailedView(sb: Sandbox): Promise<void> {
-	const failed = await unwatchedViewFailure(sb.sandbox);
-	if (failed === undefined) return;
-	const running = await qemuRunning(sb.instance);
-	if (running)
-		await writeStopReason(sb.sandbox, VIEW_STOP_REASONS[failed.failure]);
-	await abandonView(failed.view, failed.failure);
-	if (running) await lima.stop(sb.instance, true);
-}
-
-/** A view still mounted with no live helper to watch it, if it has failed. */
-async function unwatchedViewFailure(
-	sandbox: string,
-): Promise<{ view: View; failure: ViewFailure } | undefined> {
-	if ((await liveHelper(sandbox)) !== null) return undefined;
-	const view = await mountedView(sandbox);
-	if (view === undefined) return undefined;
-	const failure = await viewFailure(view);
-	return failure === undefined ? undefined : { view, failure };
-}
-
-/**
- * One probe, given as long as the helper gives one. A view whose connection
- * is gone, or that does not answer in time, is hung while its process runs
- * and has exited once it does not, whenever in the probe it died.
- */
-async function viewFailure(view: View): Promise<ViewFailure | undefined> {
-	if (!(await view.alive())) return "exited";
-	let timer: NodeJS.Timeout | undefined;
-	const timedOut = new Promise<false>((resolve) => {
-		timer = setTimeout(() => resolve(false), VIEW_PROBE_TIMEOUT_MS);
-	});
-	const answered = view.probe().catch((err: unknown) => {
-		console.error(`warning: could not probe the masking view: ${err}`);
-		return true;
-	});
-	try {
-		if (await Promise.race([answered, timedOut])) return undefined;
-	} finally {
-		clearTimeout(timer);
-	}
-	return (await view.alive()) ? "hung" : "exited";
-}
-
-/**
- * A running VM whose view is gone shares a dead mount, and qemu holds it, so
- * no new view can reach the guest: `stopWithoutView` stops it, and this start
- * boots it fresh. A live helper does this itself; this is a view that went
- * while no helper watched.
- */
-async function lostView(
-	sb: Sandbox,
-	instance: lima.Instance,
-): Promise<boolean> {
-	if (!lima.isRunning(instance) || !(await sharesView(sb))) return false;
-	return (await liveView(sb.sandbox)) === undefined;
-}
-
-/** A force stop, as the helper's is: the guest's share is gone already. */
-async function stopWithoutView(
-	sb: Sandbox,
-	instance: lima.Instance,
-): Promise<lima.Instance> {
-	console.error(
-		`the masking view ${sb.instance} was started with is gone; stopping it to start it fresh`,
-	);
-	await lima.stop(sb.instance, true);
-	return { ...instance, status: "Stopped" };
 }
 
 /**
@@ -921,13 +814,11 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
-	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
-	await readyForLima(sb);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);

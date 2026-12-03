@@ -15,7 +15,7 @@ function viewWith(masked: string[], name: string): View {
 		path: "/data/share/project-0123abcd/mount",
 		masked,
 		alive: async () => true,
-		probe: async () => true,
+		probe: async () => {},
 		kill: async () => {},
 		stop: async () => {
 			calls.push(`stop the ${name} view`);
