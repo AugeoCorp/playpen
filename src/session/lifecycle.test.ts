@@ -565,7 +565,7 @@ test("a masked entry that cannot be honoured stops start, naming it and why, rat
 	await assert.rejects(run(), {
 		message:
 			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
-			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
+			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled /, no globs, no leading or trailing spaces",
 	});
 	assert.deepEqual(calls, [], "the sandbox was started");
 });

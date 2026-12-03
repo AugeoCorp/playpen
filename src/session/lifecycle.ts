@@ -126,7 +126,7 @@ async function loadConfig(sb: Sandbox): Promise<{
 	if (rejected.length > 0) {
 		throw new Error(
 			`cannot honour these \`masked\` entries, so the guest would read them: ${rejected.map((bad) => escapeUnshowable(JSON.stringify(bad))).join(", ")}\n` +
-				"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
+				"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled /, no globs, no leading or trailing spaces",
 		);
 	}
 	for (const bad of rejectedMounts) {
