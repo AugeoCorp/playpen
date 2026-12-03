@@ -34,6 +34,16 @@ describe("view", () => {
 			assert.equal(namesViewMount(limaYaml, SANDBOX), true);
 		});
 
+		it("finds a share in the spacing limactl edit re-emits, as after a memory change", () => {
+			const limaYaml = `{"memory": "16GiB", "mounts": [{"location": ${JSON.stringify(viewPaths(SANDBOX).mount)}, "mountPoint": "/home/me/api", "writable": true}]}`;
+			assert.equal(namesViewMount(limaYaml, SANDBOX), true);
+		});
+
+		it("finds none where a share's location only starts with the view's path", () => {
+			const limaYaml = `{"mounts": [{"location": ${JSON.stringify(`${viewPaths(SANDBOX).mount}-2`)}, "writable": true}]}`;
+			assert.equal(namesViewMount(limaYaml, SANDBOX), false);
+		});
+
 		it("finds none where the view's path is only a mountPoint", () => {
 			const limaYaml = `{"mounts": ${JSON.stringify([
 				{ location: "/home/me/api", mountPoint: viewPaths(SANDBOX).mount },

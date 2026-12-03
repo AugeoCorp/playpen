@@ -65,6 +65,7 @@ func (n *node) directory() (int, error) {
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	relative := n.child(name)
 	if stable, masked := n.view.placeholders[relative]; masked {
+		n.view.look()
 		out.Attr = placeholderAttributes(stable)
 		return n.NewInode(ctx, &placeholder{view: n.view}, stable), 0
 	}
@@ -209,7 +210,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 
 func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	relative := n.child(name)
-	if n.view.rules.Masked(relative) {
+	if n.view.masked(relative) {
 		return nil, nil, 0, syscall.EACCES
 	}
 	open, errno := n.view.openFile(relative, int(flags)|unix.O_CREAT, mode)
@@ -233,7 +234,7 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 // Symlink refuses a name above a masked entry too: the host would follow a
 // symlink there when it next writes the entry, out of the project.
 func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
-	if n.view.rules.Pinned(n.child(name)) {
+	if n.view.pinned(n.child(name)) {
 		return nil, syscall.EACCES
 	}
 	return n.make(ctx, name, out, func(directory int) error {
@@ -241,9 +242,11 @@ func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.Entry
 	})
 }
 
+// Link refuses a name above a masked entry too, as Symlink does: linkat(2)
+// links a symlink itself.
 func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	source, real := target.(*node)
-	if !real {
+	if !real || n.view.pinned(n.child(name)) {
 		return nil, syscall.EACCES
 	}
 	sourcePath := source.relative()
@@ -259,7 +262,7 @@ func (n *node) Link(ctx context.Context, target fs.InodeEmbedder, name string, o
 
 // make creates a new entry at name with create, unless name is masked.
 func (n *node) make(ctx context.Context, name string, out *fuse.EntryOut, create func(directory int) error) (*fs.Inode, syscall.Errno) {
-	if n.view.rules.Masked(n.child(name)) {
+	if n.view.masked(n.child(name)) {
 		return nil, syscall.EACCES
 	}
 	directory, err := n.directory()
@@ -285,8 +288,10 @@ func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	return n.remove(name, unix.AT_REMOVEDIR)
 }
 
+// remove refuses a name above a masked entry too: the host keeps the entry
+// beneath it.
 func (n *node) remove(name string, flags int) syscall.Errno {
-	if n.view.rules.Masked(n.child(name)) {
+	if n.view.pinned(n.child(name)) {
 		return syscall.EACCES
 	}
 	directory, err := n.directory()
@@ -299,7 +304,7 @@ func (n *node) remove(name string, flags int) syscall.Errno {
 
 func (n *node) Rename(ctx context.Context, name string, newParent fs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
 	destination, real := newParent.(*node)
-	if !real || n.view.rules.Pinned(n.child(name)) || n.view.rules.Pinned(destination.child(newName)) {
+	if !real || n.view.pinned(n.child(name)) || n.view.pinned(destination.child(newName)) {
 		return syscall.EACCES
 	}
 	directory, err := n.directory()

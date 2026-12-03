@@ -1,6 +1,6 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defaults, limaHome, templatesDir } from "../config.ts";
+import { defaults, templatesDir } from "../config.ts";
 import { ensureBase, findBase } from "../image/bake.ts";
 import { baseImage } from "../image/base.ts";
 import {
@@ -10,6 +10,7 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
+import { entryPattern } from "../lima/entry.ts";
 import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
@@ -17,7 +18,7 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView } from "../share/platform.ts";
+import { liveView, prepareView } from "../share/platform.ts";
 import { viewPaths, writeViewRequest } from "../share/view.ts";
 import * as history from "./history.ts";
 import { instanceName, sandboxName } from "./identity.ts";
@@ -268,23 +269,6 @@ function mountsFor(
 		},
 		...readOnly.map((location) => ({ location, writable: false })),
 	])}`;
-}
-
-/**
- * The entry as Lima holds it, in whichever spacing: `mountsFor` writes compact
- * JSON, and `limactl edit` re-emits it with a space after each colon and
- * comma. Whitespace is allowed only between tokens, so a path is matched
- * exactly.
- */
-function entryPattern(entry: Record<string, unknown>): RegExp {
-	const fields = Object.entries(entry).map(
-		([key, value]) => `${jsonPattern(key)}\\s*:\\s*${jsonPattern(value)}`,
-	);
-	return new RegExp(`\\{\\s*${fields.join("\\s*,\\s*")}\\s*\\}`, "g");
-}
-
-function jsonPattern(value: unknown): string {
-	return JSON.stringify(value).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
 /**
@@ -566,11 +550,11 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
+	const viewed = await sharesView(sb);
+	if (viewed) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		(await sharesView(sb))
-			? { project: sb.cwd, masked: template.masks }
-			: undefined,
+		viewed ? { project: sb.cwd, masked: template.masks } : undefined,
 	);
 	await fenced(sb, {
 		// A port or a secret's host is a grant, so writing it once is enough.

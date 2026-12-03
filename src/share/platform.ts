@@ -4,4 +4,4 @@ import type { Share } from "./view.ts";
 
 const share: Share = process.platform === "darwin" ? macos : linux;
 
-export const { startView, liveView } = share;
+export const { prepareView, startView, liveView } = share;
