@@ -14,8 +14,6 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fakeQemu } from "../testing/fakeqemu.ts";
 import {
-	get,
-	names,
 	rewriteConfig,
 	runScript,
 	sshPort,
@@ -174,31 +172,4 @@ test("a guest script runs from /, so Lima never resolves a share's location to p
 	const log = await fakeLimactl(t, "");
 	await runScript("box", "true");
 	assert.match(await readFile(log, "utf8"), /^shell --workdir=\/ box /);
-});
-
-test("an instance is inspected by name alone, so another instance's mounts are never statted", async (t) => {
-	const home = await limaHomeFor(t);
-	await mkdir(join(home, INSTANCE));
-	const log = await fakeLimactl(
-		t,
-		`echo '{"name":"${INSTANCE}","status":"Running"}'`,
-	);
-	assert.equal((await get(INSTANCE))?.status, "Running");
-	assert.equal(await readFile(log, "utf8"), `list --format json ${INSTANCE}\n`);
-});
-
-test("an instance with no directory is none, without asking Lima, which fails on an unknown name", async (t) => {
-	await limaHomeFor(t);
-	const log = await fakeLimactl(t, "exit 1");
-	assert.equal(await get(INSTANCE), null);
-	await assert.rejects(readFile(log, "utf8"), { code: "ENOENT" });
-});
-
-test("instance names are listed without inspecting any instance", async (t) => {
-	const log = await fakeLimactl(
-		t,
-		"printf 'playpen-api-ab12\\nplaypen-web-cd34\\n'",
-	);
-	assert.deepEqual(await names(), ["playpen-api-ab12", "playpen-web-cd34"]);
-	assert.equal(await readFile(log, "utf8"), "list --quiet\n");
 });

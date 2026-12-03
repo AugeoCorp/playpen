@@ -270,7 +270,7 @@ async function checkFusectl(): Promise<Check> {
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
-		names = await lima.names();
+		names = (await lima.list()).map((i) => i.name);
 	} catch {
 		return {
 			status: "warn",

@@ -313,11 +313,6 @@ rather than being skipped or trimmed.
       a running VM whose view is gone stops it and boots it fresh. `doctor`
       warns when fusectl is not mounted. The helper's guest commands run from
       `/`, so Lima's workdir lookup does not go through the view.
-- [x] One sandbox's failed view does not stall another's: Lima is asked about
-      one instance at a time, by name, and lists names without inspecting any,
-      and `list` names a failed unwatched view without asking it. Lima's network
-      reconcile still inspects every instance, so `start`, `stop` and `remove`
-      refuse, naming the sandbox, while another's view hangs with no helper.
 - [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
       host needs no Go. Playpen expects one version, `FUSEVIEW_VERSION` in
       `src/share/build.ts`, and names the binary and its release `fuseview-v<N>`
