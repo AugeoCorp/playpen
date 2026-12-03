@@ -303,16 +303,14 @@ rather than being skipped or trimmed.
       still running after it. What throws is tried again on the next pass. The
       reason goes in `<data>/share/<sandbox>/stopped` before any of that, said
       when the session's shell returns (which then leaves the stop to the
-      helper) and by the next `start`, which clears it. The helper writes its
-      record, not ready, before it mounts the view, so a second `start` waits
-      for it rather than starting a second helper. A view that exits or hangs
-      while no helper runs is caught by the next `start`, `stop` or `remove`,
-      before it asks Lima anything: it is abandoned as the helper would, and the
-      VM force stopped, with its reason, if its qemu still runs. Until then the
-      guest waits on it, and nothing leaks. A `start` that finds a running VM
-      whose view is gone stops it and boots it fresh. `doctor` warns when
-      fusectl is not mounted. The helper's guest commands run from `/`, so
-      Lima's workdir lookup does not go through the view.
+      helper) and by the next `start`, which clears it. A view that exits or
+      hangs while no helper runs is caught by the next `start`, `stop` or
+      `remove`, before it asks Lima anything: it is abandoned as the helper
+      would, and the VM force stopped, with its reason, if its qemu still runs.
+      Until then the guest waits on it, and nothing leaks. A `start` that finds
+      a running VM whose view is gone stops it and boots it fresh. `doctor`
+      warns when fusectl is not mounted. The helper's guest commands run from
+      `/`, so Lima's workdir lookup does not go through the view.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

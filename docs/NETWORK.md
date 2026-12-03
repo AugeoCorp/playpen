@@ -171,11 +171,9 @@ sandbox. A fresh boot first stops any view a killed helper left behind, and
 lazily unmounts what a dead one left at the mountpoint. With no view asked for,
 a clone that shares the mountpoint anyway is refused rather than shown an empty
 directory. `fuseview`'s own messages land in helper.log. `start` builds it, in
-the foreground, before it spawns the helper, which a second `start` would wait
-on for only seconds. The helper writes its record, not ready, before it mounts
-the view: a second `start` that finds the VM stopped meanwhile waits for it, as
-for any helper still booting, rather than starting another beside it that would
-take its view away mid-boot.
+the foreground, before it spawns the helper: the helper records itself only once
+its view serves, so one left building by an interrupted start would be invisible
+to the next, which would take its view away mid-boot.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
 otherwise a dead helper, or a live one, leaves the VM up. Every few seconds

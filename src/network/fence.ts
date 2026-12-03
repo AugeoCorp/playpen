@@ -96,8 +96,7 @@ const portForward = z.object(
 );
 
 const helperRecord = ownerSchema.extend({
-	/** Absent until the gatekeeper listens. */
-	gatekeeperPort: z.number().optional(),
+	gatekeeperPort: z.number(),
 	/** False between the helper starting and the guest first answering. */
 	ready: z.boolean(),
 	/**

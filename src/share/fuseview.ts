@@ -35,9 +35,9 @@ const MOUNT_WINDOW_MS = 30_000;
 
 /**
  * The first build can take minutes. Done by `playpen start` rather than the
- * helper: a second start waits on an earlier helper whose VM reads stopped
- * for only `STOPPED_WINDOW_MS` (fence.ts), and a failed build is said in the
- * terminal rather than only in helper.log.
+ * helper, which is detached and records itself only once its view serves: a
+ * start interrupted mid-build would leave a helper no later start could see,
+ * and a second one would take its view away as the VM boots.
  */
 export async function prepareView(): Promise<void> {
 	await buildFuseview();
@@ -80,15 +80,11 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 	return viewOf(sandbox, record);
 }
 
-/**
- * Read from mountinfo, which a dead or hung mount does not block. The mount
- * must be the recorded view's own connection: a record its dead view left is
- * not paired with a new view mounted since, which has yet to record itself.
- */
+/** Read from mountinfo, which a dead or hung mount does not block. */
 export async function mountedView(sandbox: string): Promise<View | undefined> {
 	const record = await readViewRecord(sandbox);
 	if (record === undefined) return undefined;
-	if (!(await holdsMount(sandbox, record))) return undefined;
+	if ((await mountAt(viewPaths(sandbox).mount)) === undefined) return undefined;
 	return viewOf(sandbox, record);
 }
 
