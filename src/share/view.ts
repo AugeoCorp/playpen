@@ -24,11 +24,8 @@ export interface View {
 	path: string;
 	/** Fixed while the view runs; a change takes a restart of the VM. */
 	masked: string[];
-	/**
-	 * The `FUSEVIEW_VERSION` it runs, fixed as `masked` is; undefined for a
-	 * view recorded before records held one.
-	 */
-	version: number | undefined;
+	/** The `FUSEVIEW_VERSION` it runs, fixed as `masked` is. */
+	version: number;
 	/** Whether the view's process still runs. */
 	alive(): Promise<boolean>;
 	/**
@@ -202,7 +199,7 @@ export function sharesViewAsProject(
 const viewRecord = ownerSchema.extend({
 	masked: z.array(z.string()),
 	connection: z.int(),
-	version: z.int().optional(),
+	version: z.int(),
 });
 
 export type ViewRecord = z.infer<typeof viewRecord>;

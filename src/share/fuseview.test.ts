@@ -424,6 +424,7 @@ describe("fuseview", () => {
 					boot: "an earlier boot",
 					masked: [".env"],
 					connection: 42,
+					version: 7,
 				});
 			});
 

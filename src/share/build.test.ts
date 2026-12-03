@@ -8,8 +8,6 @@ import {
 	readdir,
 	readFile,
 	rm,
-	stat,
-	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -91,9 +89,6 @@ function onHost(platform: NodeJS.Platform, arch: NodeJS.Architecture): void {
 	Object.defineProperty(process, "platform", { value: platform });
 	Object.defineProperty(process, "arch", { value: arch });
 }
-
-/** Longer ago than a build is kept unused. */
-const MONTHS_AGO = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
 
 describe("build", () => {
 	let root: string;
@@ -236,26 +231,6 @@ describe("build", () => {
 			it("does not build", async () => {
 				await buildFuseview();
 				assert.equal(await buildCount(), 0);
-			});
-
-			it("marks the downloaded binary used again on reuse, so another build leaves it", async () => {
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
-				await buildFuseview();
-				const { mtimeMs } = await stat(binary);
-				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
-			});
-
-			it("removes other versions unused for a month, as a local build does", async () => {
-				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-v0"), "unused");
-				await utimes(join(binDir(), "fuseview-v0"), MONTHS_AGO, MONTHS_AGO);
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				assert.deepEqual(await readdir(binDir()), [
-					binary.slice(binDir().length + 1),
-				]);
 			});
 
 			it("says what it is fetching before it asks", async () => {
@@ -425,49 +400,6 @@ describe("build", () => {
 			it("builds without asking GitHub", async () => {
 				await buildFuseview();
 				assert.deepEqual([asked, await buildCount()], [[], 1]);
-			});
-		});
-
-		describe("with other versions in the data directory", () => {
-			beforeEach(async () => {
-				await mkdir(binDir(), { recursive: true });
-				await writeFile(join(binDir(), "fuseview-v0"), "unused");
-				await utimes(join(binDir(), "fuseview-v0"), MONTHS_AGO, MONTHS_AGO);
-				await writeFile(join(binDir(), "fuseview-v2"), "another checkout's");
-				await writeFile(join(binDir(), "fuseview-v0.99.tmp"), "");
-				await utimes(
-					join(binDir(), "fuseview-v0.99.tmp"),
-					MONTHS_AGO,
-					MONTHS_AGO,
-				);
-			});
-
-			it("removes only versions unused for a month, and leaves another build's temporary file", async () => {
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				const names = await readdir(binDir());
-				assert.deepEqual(
-					names.sort(),
-					[
-						"fuseview-v0.99.tmp",
-						"fuseview-v2",
-						binary.slice(binDir().length + 1),
-					].sort(),
-				);
-			});
-		});
-
-		describe("when this version was got and then left unused", () => {
-			beforeEach(async () => {
-				await buildFuseview();
-				const binary = await fuseviewBinary();
-				await utimes(binary, MONTHS_AGO, MONTHS_AGO);
-			});
-
-			it("marks it used again, so another checkout's start leaves it", async () => {
-				await buildFuseview();
-				const { mtimeMs } = await stat(await fuseviewBinary());
-				assert.ok(mtimeMs > MONTHS_AGO.getTime(), "not marked used");
 			});
 		});
 

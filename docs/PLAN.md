@@ -290,32 +290,13 @@ rather than being skipped or trimmed.
       pid recycled to another instance's qemu is not taken for this one.
 - [x] Supervision: see `docs/NETWORK.md`.
 - [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
-      host needs no Go. Playpen expects one version, `FUSEVIEW_VERSION` in
-      `src/share/build.ts`, and names the binary and its release `fuseview-v<N>`
-      with `fuseviewName()`. A host that has that binary in `<data>/share/bin/`
-      uses it, with no hashing and no network; a host that lacks it fetches the
-      release, else builds `filter/`. A change to `filter/` or to
-      `FUSEVIEW_RECIPE` bumps the version, or no host picks it up: Verify fails
-      a change under `filter/`, against the pull request's base or the previous
-      commit on `main`, that leaves the `FUSEVIEW_VERSION` line as it was.
-      `.github/workflows/fuseview.yml` runs on a push to `main` that touches
-      `filter/` or `src/share/build.ts` and publishes the version once: when its
-      release exists, it builds anyway and fails unless the bytes match the
-      release's `SHA256SUMS`, which also catches a recipe change without a bump.
-      It publishes `fuseview-linux-amd64`, built by the same `compileFuseview()`
-      as a local build (static, `-trimpath -buildvcs=false -ldflags=-s -w`, with
-      `GOWORK=off GOFLAGS=-mod=readonly`), so both give the same bytes from the
-      same source and Go, and its `SHA256SUMS`. Integrity failures stop the
-      start: a checksum mismatch, or a `SHA256SUMS` that lacks the binary or
-      lists one that is missing. Availability failures, no release for this host
-      or version, GitHub unreachable, answering an error, silent for 30 s or
-      dropping mid-body, say why on stderr and build with the `go` on PATH. A
-      branch that bumps the version builds it locally until `main` releases it;
-      after editing `filter/` again on that branch, delete the local build to
-      rebuild it. Binaries of other versions go once unused for 30 days.
-      `doctor` says which of the three a masked start will use. We trust this
-      repo's releases, which means Actions and anyone with write access: the
-      checksum catches a corrupted download, not a compromised repo.
+      host needs no Go: how it is named, fetched, checked and published is in
+      `src/share/build.ts` and `.github/workflows/fuseview.yml`. A branch that
+      bumps the version builds it locally until `main` releases it; after
+      editing `filter/` again on that branch, delete the local build to rebuild
+      it. We trust this repo's releases, which means Actions and anyone with
+      write access: the checksum catches a corrupted download, not a compromised
+      repo.
 - [ ] A linux/arm64 release.
 
 What the rule means:

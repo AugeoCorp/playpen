@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, rename, stat, unlink, utimes } from "node:fs/promises";
+import { mkdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
@@ -37,22 +37,11 @@ interface Recipe {
 	env: Readonly<Record<string, string>>;
 }
 
-/** A binary's name, of any version. */
-const BUILT_BINARY = /^fuseview-v[0-9]+$/;
-
 /**
  * Where `.github/workflows/fuseview.yml` publishes each version, as a release
  * tagged with the binary's name.
  */
 const RELEASES = "https://github.com/AugeoCorp/playpen/releases/download";
-
-/**
- * A build no start has used for this long goes when another is built. Not
- * sooner: two checkouts of playpen that expect different versions each keep
- * their own, and one must not delete the other's between its start and its
- * helper.
- */
-const UNUSED_BUILD_MS = 30 * 24 * 60 * 60 * 1000;
 
 const RELEASED_PLATFORM = {
 	platform: "linux",
@@ -93,12 +82,7 @@ class Unavailable extends Error {
 export async function buildFuseview(): Promise<void> {
 	const name = fuseviewName();
 	const binary = fuseviewPath(name);
-	if (await exists(binary)) {
-		// Marks it used, so a start of another version leaves it in place.
-		const now = new Date();
-		await utimes(binary, now, now);
-		return;
-	}
+	if (await exists(binary)) return;
 
 	await mkdir(binDir(), { recursive: true });
 	try {
@@ -108,7 +92,6 @@ export async function buildFuseview(): Promise<void> {
 		console.error(`${err.message}; building the masking view instead`);
 		await build(binary, err.message);
 	}
-	await removeUnusedBuilds(binDir());
 }
 
 /** The `fuseview` that `buildFuseview` got for `FUSEVIEW_VERSION`. */
@@ -270,27 +253,4 @@ async function build(binary: string, unavailable: string): Promise<void> {
 		throw new Error(`cannot build the masking view: go build exited ${code}`);
 	}
 	await rename(temp, binary);
-}
-
-/**
- * A view still running from a removed binary keeps running: unlinking a file
- * does not touch a process that has it open. Temporary files are left alone,
- * since another start may be building into one.
- */
-async function removeUnusedBuilds(dir: string): Promise<void> {
-	const names = await readdir(dir);
-	const unusedSince = Date.now() - UNUSED_BUILD_MS;
-	await Promise.all(
-		names
-			.filter((name) => BUILT_BINARY.test(name))
-			.map(async (name) => {
-				const path = join(dir, name);
-				// Gone already, or another start's to remove.
-				const unused = await stat(path).then(
-					({ mtimeMs }) => mtimeMs < unusedSince,
-					() => false,
-				);
-				if (unused) await unlink(path).catch(() => {});
-			}),
-	);
 }

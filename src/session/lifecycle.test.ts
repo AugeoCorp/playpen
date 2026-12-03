@@ -60,8 +60,8 @@ let fenced = false;
 let viewBuilt: "before the fence" | "after the fence" | undefined;
 /** The masks of the view the fake says is running, if one is. */
 let viewMasks: string[] | undefined;
-/** The fuseview version that view's record holds, if it holds one. */
-let viewVersion: number | undefined;
+/** The fuseview version that view's record holds. */
+let viewVersion = FUSEVIEW_VERSION;
 /** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
 let viewUnpreparable: string | undefined;
 /** Every yes-or-no question put to the user, and the answer each one gets. */
@@ -242,7 +242,7 @@ async function sandboxFor(
 	asked.length = 0;
 	answer = false;
 	viewMasks = undefined;
-	viewVersion = undefined;
+	viewVersion = FUSEVIEW_VERSION;
 	viewBuilt = undefined;
 	viewUnpreparable = undefined;
 	t.after(async () => {
@@ -675,20 +675,6 @@ test("a start that attaches to a sandbox running an older masking view warns and
 			],
 			undefined,
 		],
-	);
-});
-
-test("a start that attaches to a sandbox whose view record predates versions says nothing of it", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	viewMasks = ["node_modules"];
-	viewVersion = undefined;
-	const said = t.mock.method(console, "error", () => {});
-	await run();
-	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
-	assert.deepEqual(
-		lines.filter((line) => line.includes("masking view")),
-		[],
 	);
 });
 

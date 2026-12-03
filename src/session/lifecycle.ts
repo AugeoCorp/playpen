@@ -418,11 +418,11 @@ async function checkMasksInView(
 /**
  * A start that attaches to a running VM keeps the view it booted with, so one
  * of another `FUSEVIEW_VERSION` runs on until the VM restarts. Never refuses:
- * the view still masks. A record from before versions were kept says nothing.
+ * the view still masks.
  */
 async function checkViewVersion(sb: Sandbox): Promise<void> {
-	const version = (await liveView(sb.sandbox))?.version;
-	if (version === undefined || version === FUSEVIEW_VERSION) return;
+	const view = await liveView(sb.sandbox);
+	if (view === undefined || view.version === FUSEVIEW_VERSION) return;
 	console.error(
 		"warning: this sandbox runs an older masking view; `playpen stop && playpen start` to pick up the new one",
 	);
