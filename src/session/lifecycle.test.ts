@@ -98,6 +98,9 @@ mock.module("../share/platform.ts", {
 							calls.push("stop the view");
 						},
 					},
+		unmountView: async () => {
+			calls.push("unmount the view");
+		},
 	},
 });
 
@@ -570,7 +573,7 @@ test("a masked entry that cannot be honoured stops start, naming it and why, rat
 	await assert.rejects(run(), {
 		message:
 			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
-			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled or trailing /, no globs, no leading or trailing spaces",
+			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled /, no globs, no leading or trailing spaces",
 	});
 	assert.deepEqual(calls, [], "the sandbox was started");
 });
@@ -1092,7 +1095,7 @@ test("removing a stopped sandbox deletes it without starting it", async (t) => {
 	fenced = false;
 	calls.length = 0;
 	await destroy(sb);
-	assert.deepEqual(calls, ["delete the VM"]);
+	assert.deepEqual(calls, ["unmount the view", "delete the VM"]);
 });
 
 test("removing a sandbox stops a masking view its killed helper left running", async (t) => {
@@ -1102,7 +1105,32 @@ test("removing a sandbox stops a masking view its killed helper left running", a
 	const { destroy } = await import("./lifecycle.ts");
 	calls.length = 0;
 	await destroy(sb);
-	assert.deepEqual(calls, ["force stop", "delete the VM", "stop the view"]);
+	assert.deepEqual(calls, [
+		"unmount the view",
+		"force stop",
+		"delete the VM",
+		"stop the view",
+	]);
+});
+
+test("removing a sandbox forgets why its helper stopped the VM, so a new sandbox for the project does not say it", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	await mkdir(shareDirOf(sb), { recursive: true });
+	await writeFile(
+		join(shareDirOf(sb), "stopped"),
+		"playpen is stopping the VM: the masking view exited\n",
+	);
+	const { destroy } = await import("./lifecycle.ts");
+	await destroy(sb);
+	exists = false;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.deepEqual(
+		lines.filter((line) => line.startsWith("playpen is stopping")),
+		[],
+	);
 });
 
 test("removing a sandbox keeps its Claude history on the host", async (t) => {
@@ -1432,6 +1460,15 @@ test("the last session to detach leaves the stop to the helper when the helper i
 		calls.filter((c) => c.endsWith("stop")),
 		[],
 	);
+});
+
+test("stopping a sandbox first unmounts its view, since a dead view's mount keeps Lima from seeing the VM to stop it", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	const { stop } = await import("./lifecycle.ts");
+	calls.length = 0;
+	await stop(sb);
+	assert.deepEqual(calls, ["unmount the view", "stop"]);
 });
 
 test("the last session to detach stops the sandbox", async (t) => {

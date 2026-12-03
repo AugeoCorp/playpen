@@ -47,7 +47,7 @@ mock.module("./mountinfo.ts", {
 	},
 });
 
-const { liveView, startView } = await import("./fuseview.ts");
+const { liveView, startView, unmountView } = await import("./fuseview.ts");
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
@@ -405,6 +405,40 @@ describe("fuseview", () => {
 				process.kill(pid, "SIGKILL");
 				await probing;
 			}
+		});
+	});
+
+	describe("unmountView()", () => {
+		let view: View;
+
+		beforeEach(async () => {
+			await fake(SERVES);
+			view = await startView(SANDBOX, "/home/me/api", [".env"]);
+		});
+
+		describe("with the view killed, its mount left behind", () => {
+			beforeEach(async () => {
+				await view.kill();
+			});
+
+			it("unmounts the mountpoint lazily", async () => {
+				await unmountView(SANDBOX);
+				assert.deepEqual(await events(), [
+					"mount",
+					`fusermount3 -u -z ${mountpoint()}`,
+				]);
+			});
+		});
+
+		describe("with the view stopped, nothing mounted", () => {
+			beforeEach(async () => {
+				await view.stop();
+			});
+
+			it("leaves the mountpoint alone", async () => {
+				await unmountView(SANDBOX);
+				assert.deepEqual(await events(), ["mount"]);
+			});
 		});
 	});
 

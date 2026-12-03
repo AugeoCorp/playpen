@@ -246,11 +246,15 @@ repaired. `start` says so and points at
 the sandbox as `no egress` for as long as it stays that way.
 
 `playpen stop` goes through Lima's own instance files, fence or no fence --
-stopping never has to know about the namespace. The helper notices the VM is no
-longer running on its own and exits, tearing the fence down behind it. It polls
-every few seconds, reading Lima's `qemu.pid` and asking /proc whether that is
-still this instance's qemu (Lima passes it `-pidfile` with that file's path), as
-`fenceStatus` does, rather than `limactl list`, which stats every mount's
+stopping never has to know about the namespace. It, and the stop `remove` does,
+first lazily unmounts the sandbox's view mountpoint: a view that died after its
+helper leaves a dead mount there, and Lima, which stats every mount's location,
+could not inspect the instance to stop it. `remove` also clears the stop reason,
+so a later sandbox for the project does not print it. The helper notices the VM
+is no longer running on its own and exits, tearing the fence down behind it. It
+polls every few seconds, reading Lima's `qemu.pid` and asking /proc whether that
+is still this instance's qemu (Lima passes it `-pidfile` with that file's path),
+as `fenceStatus` does, rather than `limactl list`, which stats every mount's
 location on the host: a dead masking view would read there as a stopped VM, and
 a hung one would block the poll. The inside half reads the guest's ssh port for
 `control.sock` from the `ssh.config` Lima writes on each start, for the same
