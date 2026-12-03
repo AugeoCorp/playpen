@@ -17,6 +17,16 @@ func TestNew(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps an entry given twice once", func(t *testing.T) {
+		rules, err := New([]string{".env", "./.env"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rules.Entries(); !slices.Equal(got, []string{".env"}) {
+			t.Errorf("Entries() = %q, want one .env", got)
+		}
+	})
+
 	t.Run("accepts no entries", func(t *testing.T) {
 		rules, err := New(nil)
 		if err != nil {
