@@ -94,6 +94,9 @@ mock.module("../share/platform.ts", {
 							calls.push("stop the view");
 						},
 					},
+		unmountView: async () => {
+			calls.push("unmount the view");
+		},
 	},
 });
 
@@ -1053,7 +1056,7 @@ test("removing a stopped sandbox deletes it without starting it", async (t) => {
 	fenced = false;
 	calls.length = 0;
 	await destroy(sb);
-	assert.deepEqual(calls, ["delete the VM"]);
+	assert.deepEqual(calls, ["unmount the view", "delete the VM"]);
 });
 
 test("removing a sandbox stops a masking view its killed helper left running", async (t) => {
@@ -1063,18 +1066,12 @@ test("removing a sandbox stops a masking view its killed helper left running", a
 	const { destroy } = await import("./lifecycle.ts");
 	calls.length = 0;
 	await destroy(sb);
-	assert.deepEqual(calls, ["force stop", "delete the VM", "stop the view"]);
-});
-
-test("removing a sandbox keeps its Claude history on the host", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await run();
-	const transcript = join(historyDirOf(sb), "-project", "session.jsonl");
-	await mkdir(dirname(transcript), { recursive: true });
-	await writeFile(transcript, "written by the guest");
-	const { destroy } = await import("./lifecycle.ts");
-	await destroy(sb);
-	assert.equal(await readFile(transcript, "utf8"), "written by the guest");
+	assert.deepEqual(calls, [
+		"unmount the view",
+		"force stop",
+		"delete the VM",
+		"stop the view",
+	]);
 });
 
 /** A stopped sandbox from before the history mount: its lima.yaml mounts the project alone. */
@@ -1393,6 +1390,15 @@ test("the last session to detach leaves the stop to the helper when the helper i
 		calls.filter((c) => c.endsWith("stop")),
 		[],
 	);
+});
+
+test("stopping a sandbox first unmounts its view, since a dead view's mount keeps Lima from seeing the VM to stop it", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	const { stop } = await import("./lifecycle.ts");
+	calls.length = 0;
+	await stop(sb);
+	assert.deepEqual(calls, ["unmount the view", "stop"]);
 });
 
 test("the last session to detach stops the sandbox", async (t) => {

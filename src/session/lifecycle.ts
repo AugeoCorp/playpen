@@ -18,7 +18,7 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView, prepareView } from "../share/platform.ts";
+import { liveView, prepareView, unmountView } from "../share/platform.ts";
 import {
 	readStopReason,
 	sharesViewAsProject,
@@ -814,11 +814,13 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
+	await unmountView(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
+	await unmountView(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);

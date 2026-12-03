@@ -79,6 +79,10 @@ export async function liveView(sandbox: string): Promise<View | undefined> {
 	return viewOf(sandbox, record);
 }
 
+export async function unmountView(sandbox: string): Promise<void> {
+	await unmountLeftover(viewPaths(sandbox).mount);
+}
+
 /**
  * Resolves on fuseview's `ready`, and lets go of it then: nothing more comes
  * on its stdout, and the helper must be able to exit while it runs.

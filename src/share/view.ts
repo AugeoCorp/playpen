@@ -56,6 +56,12 @@ export interface Share {
 	): Promise<View>;
 	/** The view this sandbox's last helper mounted, if it still runs. */
 	liveView(sandbox: string): Promise<View | undefined>;
+	/**
+	 * Lazily unmounts whatever is mounted at this sandbox's view mountpoint. A
+	 * dead view's mount left there stops Lima inspecting the instance, and so
+	 * stopping it.
+	 */
+	unmountView(sandbox: string): Promise<void>;
 }
 
 /** How long the view may take to answer a stat before it counts as hung. */
