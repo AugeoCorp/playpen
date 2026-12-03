@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shareDir } from "../config.ts";
 import { exists } from "../fs.ts";
@@ -19,19 +19,17 @@ const MODULE_ONLY = { GOWORK: "off", GOFLAGS: "-mod=readonly" };
 const BUILT_BINARY = /^fuseview-[0-9a-f]+$/;
 
 /**
- * The `fuseview` built from this checkout's `filter/`, building it on first
- * use and again after any change to the source. Built with the `go` on PATH:
- * Go 1.21 and newer fetch the toolchain `filter/go.mod` names when theirs is
- * older. The build's own output goes to this process's stderr, which for the
- * network helper is helper.log, streamed to `playpen start`.
+ * Builds `fuseview` from this checkout's `filter/` on first use and again after
+ * any change to the source, with the `go` on PATH: Go 1.21 and newer fetch the
+ * toolchain `filter/go.mod` names when theirs is older. The build's own output
+ * goes to this process's stderr.
  */
-export async function fuseviewBinary(): Promise<string> {
-	const dir = join(shareDir(), "bin");
-	const name = `fuseview-${await sourceHash(FILTER_DIR)}`;
-	const binary = join(dir, name);
-	if (await exists(binary)) return binary;
+export async function buildFuseview(): Promise<void> {
+	const binary = await binaryPath();
+	if (await exists(binary)) return;
 
 	console.error(`building the masking view from ${FILTER_DIR}`);
+	const dir = dirname(binary);
 	await mkdir(dir, { recursive: true });
 	// Renamed into place, so a build that fails or is killed never leaves a
 	// binary that the next start would take as built.
@@ -53,8 +51,22 @@ export async function fuseviewBinary(): Promise<string> {
 		throw new Error(`cannot build the masking view: go build exited ${code}`);
 	}
 	await rename(temp, binary);
-	await removeOlderBuilds(dir, name);
+	await removeOlderBuilds(dir, basename(binary));
+}
+
+/** The `fuseview` that `buildFuseview` built from this checkout's source. */
+export async function fuseviewBinary(): Promise<string> {
+	const binary = await binaryPath();
+	if (!(await exists(binary)))
+		throw new Error(
+			`the masking view is not built from this checkout's source; playpen start builds it`,
+		);
 	return binary;
+}
+
+/** Named by the hash of the source it is built from. */
+async function binaryPath(): Promise<string> {
+	return join(shareDir(), "bin", `fuseview-${await sourceHash(FILTER_DIR)}`);
 }
 
 /**

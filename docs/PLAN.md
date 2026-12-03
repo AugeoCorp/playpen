@@ -252,10 +252,10 @@ still goes over each placeholder, so the guest has a writable copy of its own.
       (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
       network helper mounts the view before the VM boots, adopts it on a
       reattach, and stops it once the VM is gone; `start` asks for it in
-      `share.json`, as it asks for a policy in `policy.json`. `fuseview` is
-      built from `filter/` on first use, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
-      the project directly, as before.
+      `share.json`, as it asks for a policy in `policy.json`. `start` builds
+      `fuseview` from `filter/` on first use, before it spawns the helper, with
+      the `go` on PATH, into `<data>/share/bin/fuseview-<source hash>`. A
+      project with no masks shares the project directly, as before.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the contract.
 - [x] Supervision: on each pass while the VM is up, the helper checks that
       `fuseview` still runs and probes the mount with `stat --file-system` in a
@@ -275,10 +275,9 @@ still goes over each placeholder, so the guest has a writable copy of its own.
 Outside the contract, known limits of the view accepted for now:
 
 - A file is recorded only once the view has seen it at a masked entry. It looks
-  on every lookup, create, attribute read or change, open, read and write, but
-  not on listings, renames or removals. A file the host creates at a masked
-  entry and moves elsewhere before the guest does one of those is not refused
-  there.
+  whenever the guest reaches a path or a placeholder, refused or not, so a file
+  the host creates at a masked entry and moves elsewhere before the guest
+  reaches anything is not refused there.
 - Only the entry itself is recorded, not files under a masked directory: a file
   the host moves out of `secrets/` is readable at its new name.
 - A placeholder's type is the host entry's when the view mounts.

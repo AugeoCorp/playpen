@@ -4,6 +4,7 @@ import { z } from "zod";
 import { shareDir } from "../config.ts";
 import { writeAtomic } from "../fs.ts";
 import { describeIssue } from "../issue.ts";
+import { entryStartPattern } from "../lima/entry.ts";
 import { assertSandboxName } from "../session/identity.ts";
 import { ownerSchema } from "../session/proc.ts";
 
@@ -41,6 +42,11 @@ export interface View {
 
 /** What each host OS provides; `platform.ts` picks one. */
 export interface Share {
+	/**
+	 * Readies what `startView` runs. `playpen start` calls it in the
+	 * foreground, under the sandbox lock, before it spawns the helper.
+	 */
+	prepareView(): Promise<void>;
 	/** Mounts a fresh view and returns once it serves. */
 	startView(
 		sandbox: string,
@@ -133,12 +139,11 @@ export async function readViewRequest(
  * Whether the clone's lima.yaml has Lima share this sandbox's view mountpoint
  * at all. Broader than the project-share entry `start` checks for: with no
  * view mounted there, any share of it shows the guest an empty directory.
- * `mountsFor` in session/lifecycle.ts writes each entry as compact JSON,
- * `location` first.
+ * `mountsFor` in session/lifecycle.ts writes `location` first.
  */
 export function namesViewMount(limaYaml: string, sandbox: string): boolean {
-	return limaYaml.includes(
-		`{"location":${JSON.stringify(viewPaths(sandbox).mount)},`,
+	return entryStartPattern({ location: viewPaths(sandbox).mount }).test(
+		limaYaml,
 	);
 }
 

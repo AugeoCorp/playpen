@@ -20,7 +20,10 @@ let binary = "";
 mock.module("./build.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
-	exports: { fuseviewBinary: async () => binary },
+	exports: {
+		buildFuseview: async () => {},
+		fuseviewBinary: async () => binary,
+	},
 });
 
 /**

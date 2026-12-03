@@ -168,8 +168,10 @@ finds it gone refuses, since qemu holds the dead mount, and says to restart the
 sandbox. A fresh boot first stops any view a killed helper left behind, and
 lazily unmounts what a dead one left at the mountpoint. With no view asked for,
 a clone that shares the mountpoint anyway is refused rather than shown an empty
-directory. `fuseview`'s own messages, and the first build of it, land in
-helper.log.
+directory. `fuseview`'s own messages land in helper.log. `start` builds it, in
+the foreground, before it spawns the helper: the helper records itself only once
+its view serves, so one left building by an interrupted start would be invisible
+to the next, which would take its view away mid-boot.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
 otherwise a dead helper, or a live one, leaves the VM up. On the same pass that
