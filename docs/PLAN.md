@@ -1,6 +1,6 @@
 # Plan
 
-Updated 2026-10-21. Design and reasoning are in `spec.md`; constraints that must
+Updated 2026-12-02. Design and reasoning are in `spec.md`; constraints that must
 not be inverted are in `AGENTS.md`. The network fence's mechanism is in
 `docs/NETWORK.md`. Update this when status changes.
 
@@ -17,6 +17,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
+| masks the guest cannot read: FUSE view in `filter/`                | wired; not supervised  |
 
 ## Known problems
 
@@ -223,6 +224,69 @@ In progress on this branch, by another agent: `playpen list` gains a `NET`
 column and `playpen doctor` checks for `bwrap` and `socat`. Lands with this
 branch.
 
+### 7. Masks the guest cannot read
+
+Lima's 9p share is served from a FUSE view of the project, mounted on the host
+as the user, in which every masked path is an empty, read-only placeholder
+whatever the host does to the file behind it. The view stays live and
+read-write, and `.env` stays a normal file on the host. The guest-side bind
+still goes over each placeholder, so the guest has a writable copy of its own.
+
+The rule: **the guest can only read or write a file whose current path is inside
+the project and not masked.**
+
+Masks added while a VM runs take effect at its next start, and `start` warns
+until then. A sandbox whose clone still shares the project directly is never
+booted with masks; `start` refuses and says to rebuild it, and the network
+helper refuses again from the lima.yaml Lima boots, so a VM that stops after
+`start` looked is not booted that way either. A `masked` entry that cannot be
+honoured, one with leading or trailing whitespace included, stops `start` too,
+rather than being skipped or trimmed.
+
+- [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
+      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It checks
+      the rule on every lookup, listing, link read and attribute read or change,
+      and before and after every read and write, even through a handle the guest
+      already holds. It resolves every host path with `openat2` beneath the
+      project and through no symlink, keys nodes by the path the guest walked,
+      refuses the guest creating at a masked path, and refuses renaming,
+      linking, symlinking or removing at, under or above one. It answers statfs
+      for placeholders (zeros crash qemu's 9p server). Host-side `go test`
+      mounts it.
+- [x] `start` shares the view instead of the project, at the project's path in
+      the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
+      (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
+      network helper mounts the view before the VM boots, adopts it on a
+      reattach, and stops it once the VM is gone; `start` names the masks in
+      `share.json` whenever the project has any, as it asks for a policy in
+      `policy.json`. `start` builds `fuseview` from `filter/` on first use,
+      before it spawns the helper, with the `go` on PATH, into
+      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
+      the project directly, as before.
+- [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
+- [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
+      the VM and say why. Until then a view that dies leaves the guest's share
+      failing with I/O errors (nothing leaks), and one that hangs hangs the
+      guest until `playpen stop`.
+- [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
+      no Go.
+
+What the rule means:
+
+- Hard links keep their names: after `ln .env x` on the host the guest reads and
+  writes `x`.
+- Symlinked folders above an entry aren't followed, so list the real path.
+- Masking a symlink hides only the link: list the target too.
+- A deleted file follows its last name; if that was masked it stays unreadable.
+- A file the guest holds open can't be read or written where it now lives after
+  the host moves it onto a masked path or out of the project. The guest's own
+  kernel may still serve its cached copy of the old contents, and the guest's
+  writes never reach the host.
+- The guest can never read a masked path. A guest write, truncate or attribute
+  change that races the host renaming that same file onto a masked path can
+  land; the guest still can't read it back.
+- A placeholder's type is the host entry's when the view mounts.
+
 ## Tests
 
 ```
@@ -232,3 +296,13 @@ npm test
 
 Inside a sandbox, compile out first:
 `npx tsc --noEmit false --rewriteRelativeImportExtensions --outDir <dir>`.
+
+The masking view, from `filter/`:
+
+```
+go vet ./...
+go test ./...
+```
+
+The view's tests mount FUSE and skip, saying why, without `fusermount3` or a
+`/dev/fuse` the user can open.
