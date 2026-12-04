@@ -59,6 +59,11 @@ jobs:
         working-directory: filter
         run: go vet ./...
 
+      - name: Allow unprivileged user namespaces
+        # Ubuntu 24.04 runners set this to 1, which makes the unshare in the
+        # fuseview namespace test fail writing uid_map, so the test skips.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run Go tests
         working-directory: filter
         # -v prints each skip, so a runner that cannot mount FUSE says so.
