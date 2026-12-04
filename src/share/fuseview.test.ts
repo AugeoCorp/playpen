@@ -232,14 +232,19 @@ describe("fuseview", () => {
 		});
 
 		describe("over a mount a killed view left behind", () => {
+			let view: View;
+
 			beforeEach(async () => {
 				await fake(SERVES);
 				await writeFile(join(root, "mounted"), "");
 			});
 
-			it("first unmounts it lazily, and mounts even when that unmount fails", async () => {
-				const view = await startView(SANDBOX, "/home/me/api", [".env"]);
+			afterEach(async () => {
 				await view.stop();
+			});
+
+			it("first unmounts it lazily, and mounts even when that unmount fails", async () => {
+				view = await startView(SANDBOX, "/home/me/api", [".env"]);
 				assert.deepEqual(await events(), [
 					`fusermount3 -u -z ${mountpoint()}`,
 					"mount",

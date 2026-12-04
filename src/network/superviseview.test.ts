@@ -189,7 +189,7 @@ describe("viewCheck()", () => {
 			assert.deepEqual(calls, []);
 		});
 
-		it("takes no step in the host's clock for a hang", async () => {
+		it("does not count a jump in the host's clock as a hang", async () => {
 			mock.timers.enable({ apis: ["Date"], now: Date.now() });
 			mock.timers.setTime(Date.now() + HOUR_MS);
 			await checkView();
@@ -299,15 +299,16 @@ describe("superviseView()", () => {
 	it("stops the VM within the probe timeout and one poll of the probe starting, when the view hangs", async () => {
 		alive = true;
 		const probeStarts = POLL_MS;
-		for (
-			let now = POLL_MS;
-			now <= probeStarts + VIEW_PROBE_TIMEOUT_MS + POLL_MS;
-			now += POLL_MS
-		) {
-			monotonic = now;
-			mock.timers.tick(POLL_MS);
-			await settle();
-		}
+		const bound = probeStarts + VIEW_PROBE_TIMEOUT_MS + POLL_MS;
+		monotonic = probeStarts;
+		mock.timers.tick(POLL_MS);
+		await settle();
+		monotonic = bound - POLL_MS;
+		mock.timers.tick(POLL_MS);
+		await settle();
+		assert.deepEqual(calls, []);
+		monotonic = bound;
+		mock.timers.tick(POLL_MS);
 		await vmStopped;
 		assert.equal(probes, 1);
 		assert.deepEqual(calls, ["kill the view", "stop the view", "stop the VM"]);

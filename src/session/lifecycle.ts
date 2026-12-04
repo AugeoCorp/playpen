@@ -20,10 +20,10 @@ import {
 import { confirm } from "../prompt.ts";
 import { liveView, prepareView, unmountView } from "../share/platform.ts";
 import {
+	clearStopReason,
 	readStopReason,
 	sharesViewAsProject,
 	viewPaths,
-	writeStopReason,
 	writeViewRequest,
 } from "../share/view.ts";
 import * as history from "./history.ts";
@@ -615,9 +615,8 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
-	// Said once, whoever stopped the VM.
 	await sayWhyStopped(sb);
-	await writeStopReason(sb.sandbox, undefined);
+	await clearStopReason(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
@@ -829,6 +828,6 @@ export async function destroy(sb: Sandbox): Promise<void> {
 	// Its helper stops it once the VM is gone; this covers a helper that was
 	// killed first.
 	await (await liveView(sb.sandbox))?.stop();
-	await writeStopReason(sb.sandbox, undefined);
+	await clearStopReason(sb.sandbox);
 	await store.remove(sb.sandbox);
 }

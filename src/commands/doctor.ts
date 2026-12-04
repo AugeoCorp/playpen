@@ -5,8 +5,6 @@ import { limaHome } from "../config.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
-import { FUSE_CONNECTIONS } from "../share/fuseview.ts";
-import { mountAt } from "../share/mountinfo.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -152,12 +150,7 @@ async function checkMasking(): Promise<Check[]> {
 			},
 		];
 	}
-	return [
-		await checkGo(),
-		await checkDevFuse(),
-		await checkFusermount(),
-		await checkFusectl(),
-	];
+	return [await checkGo(), await checkDevFuse(), await checkFusermount()];
 }
 
 const FOR_MASKED = "only a project with `masked` needs it";
@@ -202,21 +195,6 @@ async function checkFusermount(): Promise<Check> {
 				status: "warn",
 				label: "fusermount3",
 				detail: `not on PATH; install fuse3 (${FOR_MASKED})`,
-			};
-}
-
-/**
- * Where a hung masking view's connection is aborted. Without it, killing the
- * view is all that frees what waits on it.
- */
-async function checkFusectl(): Promise<Check> {
-	const mounted = await mountAt(FUSE_CONNECTIONS).catch(() => undefined);
-	return mounted
-		? { status: "ok", label: "fusectl", detail: `at ${FUSE_CONNECTIONS}` }
-		: {
-				status: "warn",
-				label: "fusectl",
-				detail: `not mounted at ${FUSE_CONNECTIONS}, so a hung view can only be killed, not aborted (${FOR_MASKED})`,
 			};
 }
 

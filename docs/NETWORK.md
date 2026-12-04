@@ -186,17 +186,17 @@ and one poll of its probe starting. The reason lands in
 `share/<sandbox>/stopped` first, so the session whose shell ends with the VM
 prints it, skips its own graceful stop, and the next `start` prints it again and
 clears it. Then a hung view has its FUSE connection aborted through
-`/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted; `doctor`
-warns when it is not) and is killed. The abort is written only while the view's
-own mount still holds that minor, since the kernel hands a released connection's
-number to the next mount. A thread blocked on it, qemu's included, cannot die
-until it goes. Either way the dead mount is then lazily unmounted:
-`limactl stop -f` inspects the instance first, which stats every mount's
-location, and on a dead one reads no pids and kills nothing. Then a force stop
-through `lima.stop`. A kill, unmount or stop that throws is tried again each
-pass until it works. The helper's own guest commands run with `--workdir /`:
-without one, Lima resolves each mount's location on the host to pick the guest's
-directory, and a hung view would block them.
+`/sys/fs/fuse/connections/<minor>/abort` (when fusectl is mounted) and is
+killed. The abort is written only while the view's own mount still holds that
+minor, since the kernel hands a released connection's number to the next mount.
+A thread blocked on it, qemu's included, cannot die until it goes. Either way
+the dead mount is then lazily unmounted: `limactl stop -f` inspects the instance
+first, which stats every mount's location, and on a dead one reads no pids and
+kills nothing. Then a force stop through `lima.stop`. A kill, unmount or stop
+that throws is tried again each pass until it works. The helper's own guest
+commands run with `--workdir /`: without one, Lima resolves each mount's
+location on the host to pick the guest's directory, and a hung view would block
+them.
 
 **policy.json is what the gatekeeper decides on**, not the copy the helper
 started with. The helper stats the file on the same few-second pass that watches
