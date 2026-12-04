@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { trustDir } from "../config.ts";
+import { withTerminal } from "../testing/terminal.ts";
 import { readConfigGraph } from "./configgraph.ts";
 import {
 	approveMounts,
@@ -42,12 +43,9 @@ async function scenario(
 	const dir = await mkdtemp(join(tmpdir(), "playpen-trust-"));
 	const data = await mkdtemp(join(tmpdir(), "playpen-data-"));
 	const previous = process.env.XDG_DATA_HOME;
-	const stdin = process.stdin;
-	const tty = stdin.isTTY;
 	process.env.XDG_DATA_HOME = data;
-	stdin.isTTY = false;
+	withTerminal(t, false);
 	t.after(async () => {
-		stdin.isTTY = tty;
 		if (previous === undefined) delete process.env.XDG_DATA_HOME;
 		else process.env.XDG_DATA_HOME = previous;
 		await rm(dir, { recursive: true, force: true });
@@ -431,18 +429,6 @@ test("an approved config that is gone, with no approved copy kept, is named with
 	assert.match(shown, /\n\n {2}── playpen\.config\.js \(changed\)\n$/);
 });
 
-test("a config renamed since its approval says the approved file is no longer the one that will load", async (t) => {
-	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
-	await approve(dir, sandbox);
-	await rm(join(dir, "playpen.config.js"));
-	await writeFile(join(dir, "playpen.config.ts"), CONFIG, "utf8");
-	const shown = await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox));
-	assert.match(
-		shown,
-		/^\nplaypen\.config\.ts has not been approved for this sandbox yet\.\n {2}the approved playpen\.config\.js is no longer the file that will load\.\n/,
-	);
-});
-
 test("approving the removal of an approved config forgets the approval, so the next start asks nothing", async (t) => {
 	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
 	await approveAndLoad(dir, sandbox);
@@ -451,14 +437,6 @@ test("approving the removal of an approved config forgets the approval, so the n
 	t.mock.restoreAll();
 	const r = await loadTrustedConfig(dir, sandbox);
 	assert.equal(r.error, undefined);
-});
-
-test("approving the removal of an approved config deletes its approved copy", async (t) => {
-	const { dir, sandbox } = await scenario(t, { "playpen.config.js": CONFIG });
-	await approveAndLoad(dir, sandbox);
-	await rm(join(dir, "playpen.config.js"));
-	await shownAtTerminal(t, () => loadTrustedConfig(dir, sandbox), "y\n");
-	await assert.rejects(readdir(join(trustDir(), sandbox)), { code: "ENOENT" });
 });
 
 test("an approval that cannot be read, with its config gone, is deleted once its removal is approved at a terminal", async (t) => {

@@ -19,7 +19,7 @@ import {
 } from "./projectconfig.ts";
 
 export type TrustState =
-	/** No config file in the project, and none approved. Nothing to decide. */
+	/** No config file in the project. Nothing to decide. */
 	| "absent"
 	/** The graph matches what you approved. Import it without asking. */
 	| "trusted"
@@ -261,7 +261,6 @@ export async function loadTrustedConfig(
 				`the approved ${gone} is gone and continuing without it was declined; run playpen start again and approve it`,
 			);
 		await rm(recordPath(sandbox), { force: true });
-		await rm(snapshotDir(sandbox), { recursive: true, force: true });
 		return skipped();
 	}
 
@@ -292,10 +291,6 @@ export async function loadTrustedConfig(
 				? `${name} has changed since you approved it.`
 				: `${name} has not been approved for this sandbox yet.`,
 		);
-		if (record !== undefined && record !== "unusable" && record.file !== name)
-			console.error(
-				`  the approved ${record.file} is no longer the file that will load.`,
-			);
 		console.error(
 			`  playpen imports this file on the host, so it runs as you.`,
 		);

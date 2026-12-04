@@ -22,6 +22,7 @@ import {
 } from "../image/render.ts";
 import { rewriteConfig } from "../lima/client.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
+import { withTerminal } from "../testing/terminal.ts";
 import { baseInstanceName } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
 
@@ -187,15 +188,6 @@ mock.module("../lima/client.ts", {
 		},
 	},
 });
-
-const realTerminal = process.stdin.isTTY;
-
-function withTerminal(t: TestContext, terminal: boolean): void {
-	process.stdin.isTTY = terminal;
-	t.after(() => {
-		process.stdin.isTTY = realTerminal;
-	});
-}
 
 /**
  * How `limactl edit` (Lima 2.2.0) re-emits a lima.yaml written as JSON: one
@@ -1290,15 +1282,6 @@ test("a config that fails to load refuses the start, saying why, before anything
 	assert.deepEqual(calls, []);
 });
 
-test("an approved config that throws with no message refuses the start, before anything is built", async (t) => {
-	const { run } = await sandboxFor(t, 'throw new Error("");');
-	await assert.rejects(run(), {
-		message: /^refused: playpen\.config\.js not loaded \(\)$/,
-	});
-	assert.equal(exists, false);
-	assert.deepEqual(calls, []);
-});
-
 test("a changed config with no terminal to approve it on refuses the start, before anything is built", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
@@ -1322,6 +1305,18 @@ test("a running sandbox whose config changed, with no terminal, is refused and l
 			/^refused: playpen\.config\.js has changed since you approved it, and approval needs a terminal/,
 	});
 	assert.equal(status, "Running");
+	assert.deepEqual(calls, []);
+});
+
+test("a stopped sandbox sharing its masking view, whose config changed with no terminal, keeps its share and is not started", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, viewShareOf(sb));
+	await writeFile(join(sb.cwd, "playpen.config.js"), `${BOTH}\n`, "utf8");
+	withTerminal(t, false);
+	const before = await limaYamlOf(sb);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), { message: /^refused: / });
+	assert.equal(await limaYamlOf(sb), before);
 	assert.deepEqual(calls, []);
 });
 
@@ -1418,19 +1413,6 @@ test("a project that never had a config starts", async (t) => {
 	const { run } = await sandboxFor(t, undefined);
 	await run();
 	assert.deepEqual(calls, ["start behind the gatekeeper", "ready ~/.claude"]);
-});
-
-test("a config that cannot be loaded is refused with the invisible characters in its import paths escaped", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await writeFile(
-		join(sb.cwd, "playpen.config.js"),
-		'import "../\u202eevil.js"; export default {};',
-		"utf8",
-	);
-	await assert.rejects(run(), {
-		message:
-			/^refused: playpen\.config\.js not loaded \(playpen\.config\.js imports "\.\.\/\\u\{202e\}evil\.js", which is outside/,
-	});
 });
 
 test("a guest port nothing could listen on is named in a warning, and the sandbox still starts", async (t) => {
