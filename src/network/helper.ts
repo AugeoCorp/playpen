@@ -401,11 +401,9 @@ export function superviseView(
  * reason is true. What fails of taking the view down or stopping the VM is
  * tried again on the next pass.
  *
- * The probe is a child process, since a stat from here would hold one of
- * Node's few threadpool threads for as long as the view hangs. One runs at a
- * time: a hung one never returns, and the view counts as hung once it has run
- * for `VIEW_PROBE_TIMEOUT_MS` by the monotonic clock, which a step in the
- * host's time does not move.
+ * One probe runs at a time: a hung one never returns, and the view counts as
+ * hung once it has run for `VIEW_PROBE_TIMEOUT_MS` by the monotonic clock,
+ * which a step in the host's time does not move.
  */
 export function viewCheck(
 	sandbox: string,

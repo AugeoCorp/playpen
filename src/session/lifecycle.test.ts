@@ -64,6 +64,7 @@ let viewMasks: string[] | undefined;
 let viewVersion = FUSEVIEW_VERSION;
 /** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
 let viewUnpreparable: string | undefined;
+
 /** Every yes-or-no question put to the user, and the answer each one gets. */
 const asked: string[] = [];
 let answer = false;
@@ -740,16 +741,6 @@ test("a running sandbox whose view masks the same paths says nothing of a restar
 });
 
 test("a stopped masked sandbox builds its view before its network helper starts, so no helper is left building", async (t) => {
-	const { run } = await sandboxFor(t, BOTH);
-	await run();
-	status = "Stopped";
-	fenced = false;
-	viewBuilt = undefined;
-	await run();
-	assert.equal(viewBuilt, "before the fence");
-});
-
-test("a stopped masked sandbox builds its view before its network helper starts", async (t) => {
 	const { run } = await sandboxFor(t, BOTH);
 	await run();
 	status = "Stopped";

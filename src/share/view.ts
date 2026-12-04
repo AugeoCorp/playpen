@@ -30,8 +30,7 @@ export interface View {
 	alive(): Promise<boolean>;
 	/**
 	 * Resolves once a stat of the mounted view returns, whatever it says, and
-	 * never while the view hangs. The stat runs in a child process, so a hung
-	 * one ties up nothing here.
+	 * never while the view hangs.
 	 */
 	probe(): Promise<void>;
 	/**
@@ -228,17 +227,15 @@ export async function readViewRecord(
 	}
 }
 
-/** No reason clears it, once a session has said it. */
 export async function writeStopReason(
 	sandbox: string,
-	reason: string | undefined,
+	reason: string,
 ): Promise<void> {
-	const path = viewPaths(sandbox).stopped;
-	if (reason === undefined) {
-		await unlink(path).catch(() => {});
-		return;
-	}
-	await writeAtomic(path, `${reason}\n`);
+	await writeAtomic(viewPaths(sandbox).stopped, `${reason}\n`);
+}
+
+export async function clearStopReason(sandbox: string): Promise<void> {
+	await unlink(viewPaths(sandbox).stopped).catch(() => {});
 }
 
 export async function readStopReason(
