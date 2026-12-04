@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
-import {
-	access,
-	chmod,
-	mkdir,
-	mkdtemp,
-	readFile,
-	rm,
-	writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import * as fsReal from "node:fs/promises";
+import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { isLive } from "../session/proc.ts";
+import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
+import type { Mount } from "./mountinfo.ts";
 import type { View, ViewRecord } from "./view.ts";
 
 /** The fake `fuseview` the module under test is handed in place of a build. */
@@ -28,26 +22,59 @@ mock.module("./build.ts", {
 	},
 });
 
+/** What is mounted at fusectl's mountpoint: nothing, unless a test mounts it. */
+let fusectl: Mount | undefined;
+
+/** The connection the fake's mount holds while it is mounted. */
+let connection = 42;
+
 /**
  * The fake mounts nothing, so it leaves a `mounted` file beside itself while
- * it would hold the mount, as connection 42. fusectl is never mounted here.
+ * it would hold the mount, as `connection`.
  */
 mock.module("./mountinfo.ts", {
 	// @ts-expect-error @types/node still types this as `namedExports`, which the
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		async mountAt(path: string) {
+			if (path === FUSE_CONNECTIONS) return fusectl;
 			const marker = join(dirname(binary), "mounted");
 			const held = await access(marker).then(
 				() => true,
 				() => false,
 			);
-			return held && path.endsWith("/mount") ? { minor: 42 } : undefined;
+			return held && path.endsWith("/mount")
+				? { minor: connection }
+				: undefined;
 		},
 	},
 });
 
-const { liveView, startView, unmountView } = await import("./fuseview.ts");
+/** Each file written under fusectl, in place of the real one. */
+const fusectlWrites: string[] = [];
+
+/** Whether a write under fusectl fails, as one to a connection gone does. */
+let fusectlRefuses = false;
+
+mock.module("node:fs/promises", {
+	// @ts-expect-error @types/node still types this as `namedExports`, which the
+	// runtime has deprecated. Delete this line once the types catch up.
+	exports: {
+		...fsReal,
+		async writeFile(...args: Parameters<typeof fsReal.writeFile>) {
+			const [file] = args;
+			if (typeof file !== "string" || !file.startsWith(FUSE_CONNECTIONS))
+				return fsReal.writeFile(...args);
+			fusectlWrites.push(file);
+			if (fusectlRefuses)
+				throw new Error(`ENOENT: no such file, open '${file}'`);
+		},
+	},
+});
+
+const { FUSE_CONNECTIONS, liveView, startView, unmountView } = await import(
+	"./fuseview.ts"
+);
 const { readViewRecord, writeViewRecord } = await import("./view.ts");
 
 /** Records its arguments, says it is mounted, and unmounts on SIGTERM. */
@@ -115,24 +142,30 @@ function processesAndPipesHeld(): number {
 const SANDBOX = "project-0123abcd";
 
 describe("fuseview", () => {
+	let home: TempDataHome;
 	let root: string;
-	const saved = { xdg: process.env.XDG_DATA_HOME, path: process.env.PATH };
+	const savedPath = process.env.PATH;
 
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "playpen-fuseview-"));
-		process.env.XDG_DATA_HOME = join(root, "data");
+		home = await tempDataHome();
+		root = home.root;
+	});
+
+	beforeEach(async () => {
 		await mkdir(join(root, "bin"));
 		await writeFile(join(root, "bin", "fusermount3"), FUSERMOUNT);
 		await chmod(join(root, "bin", "fusermount3"), 0o755);
-		process.env.PATH = `${join(root, "bin")}:${saved.path}`;
+		process.env.PATH = `${join(root, "bin")}:${savedPath}`;
+	});
+
+	beforeEach(() => {
 		mock.method(console, "error", () => {});
 	});
 
 	afterEach(async () => {
-		process.env.XDG_DATA_HOME = saved.xdg;
-		process.env.PATH = saved.path;
+		process.env.PATH = savedPath;
 		mock.restoreAll();
-		await rm(root, { recursive: true, force: true });
+		await home.remove();
 	});
 
 	async function events(): Promise<string[]> {
@@ -249,7 +282,6 @@ describe("fuseview", () => {
 					(await readFile(join(root, "pid"), "utf8").catch(() => "")) === ""
 				)
 					await new Promise((resolve) => setImmediate(resolve));
-				mock.timers.runAll();
 			});
 
 			// So a start that leaves it running fails the test rather than
@@ -260,22 +292,43 @@ describe("fuseview", () => {
 				if (running(pid)) process.kill(pid, "SIGKILL");
 			});
 
-			it("rejects once its window is up", { timeout: 5_000 }, async () => {
+			it("waits out its 30s window, then rejects", {
+				timeout: 5_000,
+			}, async () => {
+				let settled = false;
+				started.then(
+					() => (settled = true),
+					() => (settled = true),
+				);
+				mock.timers.tick(29_999);
+				await new Promise((resolve) => setImmediate(resolve));
+				assert.equal(settled, false, "settled before its window was up");
+				mock.timers.tick(1);
 				await assert.rejects(started, {
 					message: "fuseview did not mount the view within 30s",
 				});
 			});
 
-			it("kills it", { timeout: 5_000 }, async () => {
-				await started.catch(() => {});
-				const pid = Number(await readFile(join(root, "pid"), "utf8"));
-				while (running(pid))
-					await new Promise((resolve) => setImmediate(resolve));
-			});
+			describe("once its window is up", () => {
+				beforeEach(
+					async () => {
+						mock.timers.tick(30_000);
+						await started.catch(() => {});
+					},
+					{ timeout: 5_000 },
+				);
 
-			it("records no view", { timeout: 5_000 }, async () => {
-				await started.catch(() => {});
-				assert.equal(await liveView(SANDBOX), undefined);
+				it("kills it", async () => {
+					const pid = Number(await readFile(join(root, "pid"), "utf8"));
+					const deadline = Date.now() + 2_000;
+					while (running(pid) && Date.now() < deadline)
+						await new Promise((resolve) => setImmediate(resolve));
+					assert.equal(running(pid), false, `fuseview ${pid} still runs`);
+				});
+
+				it("records no view", async () => {
+					assert.equal(await liveView(SANDBOX), undefined);
+				});
 			});
 		});
 	});
@@ -318,6 +371,59 @@ describe("fuseview", () => {
 			it("ends the view's process", async () => {
 				await view.kill();
 				assert.equal(await view.alive(), false);
+			});
+
+			describe("with fusectl mounted", () => {
+				beforeEach(() => {
+					fusectl = { minor: 0 };
+				});
+
+				afterEach(() => {
+					fusectl = undefined;
+					connection = 42;
+					fusectlWrites.length = 0;
+					fusectlRefuses = false;
+				});
+
+				it("aborts the connection its mount still holds", async () => {
+					await view.kill();
+					assert.deepEqual(fusectlWrites, [
+						join(FUSE_CONNECTIONS, "42", "abort"),
+					]);
+				});
+
+				describe("with another connection mounted at its mountpoint", () => {
+					beforeEach(() => {
+						connection = 43;
+					});
+
+					it("aborts no connection", async () => {
+						await view.kill();
+						assert.deepEqual(fusectlWrites, []);
+					});
+				});
+
+				describe("when the abort cannot be written", () => {
+					beforeEach(() => {
+						fusectlRefuses = true;
+					});
+
+					// So a kill() that stops at the failed write fails the test rather
+					// than hanging the run, which waits for the view's stderr to close.
+					afterEach(async () => {
+						const record = await readViewRecord(SANDBOX);
+						try {
+							if (record !== undefined) process.kill(record.pid, "SIGKILL");
+						} catch {
+							// Gone, as it should be.
+						}
+					});
+
+					it("still ends the view's process", async () => {
+						await view.kill();
+						assert.equal(await view.alive(), false);
+					});
+				});
 			});
 		});
 	});
