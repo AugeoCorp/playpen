@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { rewriteConfig, sshThroughControl } from "./client.ts";
+import { rewriteConfig, sshPort, sshThroughControl } from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -82,4 +82,36 @@ test("a lima.yaml with two matches is left as it was", async (t) => {
 		/has 2 project share to move, expected 1/,
 	);
 	assert.equal(await readFile(path, "utf8"), yaml);
+});
+
+const INSTANCE = "playpen-api-ab12";
+
+test("the ssh port is read from the ssh.config Lima writes on start", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		[
+			"Host lima-playpen-api-ab12",
+			'  IdentityFile "/home/ana/.lima/_config/user"',
+			"  User ana",
+			"  Hostname 127.0.0.1",
+			"  Port 35265",
+			"",
+		].join("\n"),
+	);
+	assert.equal(await sshPort(INSTANCE), 35265);
+});
+
+test("an ssh.config with no port is refused, naming the file, rather than read as port 0", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		"Host lima-playpen-api-ab12\n  Hostname 127.0.0.1\n",
+	);
+	await assert.rejects(
+		sshPort(INSTANCE),
+		/no Port in .*playpen-api-ab12\/ssh\.config/,
+	);
 });

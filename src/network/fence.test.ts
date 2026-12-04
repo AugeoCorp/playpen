@@ -1,15 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import {
+	mkdir,
+	mkdtemp,
+	realpath,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { self } from "../session/proc.ts";
+import { fakeQemu } from "../testing/fakeqemu.ts";
 import {
 	classifyFence,
 	fencePaths,
+	isQemuFor,
 	liveHelper,
-	looksLikeQemu,
 	policyStamp,
+	qemuRunning,
 	readPolicy,
 	writeHelper,
 	writePolicy,
@@ -360,22 +370,89 @@ test("writePolicy tightens a fence directory a previous version left world-reada
 	assert.equal(await dirMode(dir), 0o700);
 });
 
-test("a real qemu command line is recognized", () => {
+const PID_FILE = "/home/ana/.lima/playpen-api-abc123/qemu.pid";
+
+test("the qemu Lima started with this instance's pid file is recognized", () => {
 	const cmdline = [
 		"/usr/bin/qemu-system-x86_64",
 		"-name",
 		"lima-playpen-api-abc123",
-		"-m",
-		"8192",
+		"-pidfile",
+		PID_FILE,
 		"",
 	].join("\0");
-	assert.equal(looksLikeQemu(cmdline), true);
+	assert.equal(isQemuFor(cmdline, PID_FILE), true);
 });
 
-test("a recycled pid now running an unrelated process is not mistaken for qemu", () => {
-	assert.equal(looksLikeQemu("/usr/bin/bash\0-c\0some-script.sh\0"), false);
+test("another instance's qemu, under a pid this one's file still names, is not mistaken for it", () => {
+	const cmdline = [
+		"/usr/bin/qemu-system-x86_64",
+		"-name",
+		"lima-playpen-web-def456",
+		"-pidfile",
+		"/home/ana/.lima/playpen-web-def456/qemu.pid",
+		"",
+	].join("\0");
+	assert.equal(isQemuFor(cmdline, PID_FILE), false);
+});
+
+test("a process that merely names the pid file is not mistaken for qemu", () => {
+	assert.equal(
+		isQemuFor(`/usr/bin/cat\0-pidfile\0${PID_FILE}\0`, PID_FILE),
+		false,
+	);
 });
 
 test("an empty cmdline, as a zombie or an unreadable process reads, is not qemu", () => {
-	assert.equal(looksLikeQemu(""), false);
+	assert.equal(isQemuFor("", PID_FILE), false);
+});
+
+const INSTANCE = "playpen-api-abc123";
+
+/**
+ * A Lima home holding only `INSTANCE`, and the path of its qemu.pid as Lima
+ * passes it to qemu, with the home's symlinks resolved.
+ */
+async function limaHome(t: TestContext): Promise<string> {
+	const home = await mkdtemp(join(tmpdir(), "playpen-lima-"));
+	const before = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(async () => {
+		process.env.LIMA_HOME = before;
+		await rm(home, { recursive: true, force: true });
+	});
+	await mkdir(join(home, INSTANCE));
+	return join(await realpath(home), INSTANCE, "qemu.pid");
+}
+
+test("the VM reads as running while the qemu its pid file names runs, with no lima.yaml or mount to inspect", async (t) => {
+	const pidFile = await limaHome(t);
+	await writeFile(pidFile, `${(await fakeQemu(t, pidFile)).pid}\n`);
+	assert.equal(await qemuRunning(INSTANCE), true);
+});
+
+test("the VM reads as stopped once the qemu its pid file names has exited", async (t) => {
+	const pidFile = await limaHome(t);
+	const qemu = await fakeQemu(t, pidFile);
+	await writeFile(pidFile, `${qemu.pid}\n`);
+	qemu.kill("SIGKILL");
+	await once(qemu, "exit");
+	assert.equal(await qemuRunning(INSTANCE), false);
+});
+
+test("the VM reads as stopped when its pid file names a process that is not qemu", async (t) => {
+	const pidFile = await limaHome(t);
+	await writeFile(pidFile, `${process.pid}\n`);
+	assert.equal(await qemuRunning(INSTANCE), false);
+});
+
+test("the VM reads as stopped when its pid file names another instance's qemu", async (t) => {
+	const pidFile = await limaHome(t);
+	const other = join(
+		dirname(dirname(pidFile)),
+		"playpen-web-def456",
+		"qemu.pid",
+	);
+	await writeFile(pidFile, `${(await fakeQemu(t, other)).pid}\n`);
+	assert.equal(await qemuRunning(INSTANCE), false);
 });
