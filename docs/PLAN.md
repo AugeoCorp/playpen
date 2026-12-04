@@ -268,9 +268,9 @@ rather than being skipped or trimmed.
       it, before it stops or edits anything, and one that attaches to a VM
       running on its view builds nothing. The view's record holds the
       `FUSEVIEW_VERSION` it runs; a start that attaches to a VM whose view is
-      another version warns and attaches, and says nothing for a record from
-      before versions were kept. A project with no masks shares the project
-      directly, as before.
+      another version warns and attaches. A record from before versions were
+      kept reads as no view, so such a start says nothing of it. A project with
+      no masks shares the project directly, as before.
 - [x] Gaining the first mask or losing the last moves the project share in a
       stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
       of the template a mask changes. It is the same edit that fills in a

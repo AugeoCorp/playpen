@@ -663,7 +663,7 @@ test("a stopped masked sandbox whose only mount of the view's path is read-only 
 	);
 });
 
-test("a start that attaches to a sandbox running an older masking view warns and attaches", async (t) => {
+test("a start that attaches to a sandbox running another masking view warns, and builds nothing", async (t) => {
 	const { run } = await sandboxFor(t, BOTH);
 	await run();
 	viewMasks = ["node_modules"];
@@ -676,7 +676,7 @@ test("a start that attaches to a sandbox running an older masking view warns and
 		[lines.filter((line) => line.includes("masking view")), viewBuilt],
 		[
 			[
-				"warning: this sandbox runs an older masking view; `playpen stop && playpen start` to pick up the new one",
+				"warning: this sandbox runs another version of the masking view; `playpen stop && playpen start` to pick up this one",
 			],
 			undefined,
 		],

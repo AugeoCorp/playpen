@@ -384,7 +384,8 @@ async function applyMasks(
  * booted: the guest would read its masked paths. One already running keeps
  * going, since it keeps the share it booted with until it restarts, as does
  * one whose view masks other paths, since the view's masks are fixed while it
- * runs; both take the config at their next start.
+ * runs; both take the config at their next start. So does one whose view is
+ * another `FUSEVIEW_VERSION`: it still masks.
  */
 async function checkMasksInView(
 	sb: Sandbox,
@@ -409,23 +410,17 @@ async function checkMasksInView(
 	}
 	if (!running) return;
 	const view = await liveView(sb.sandbox);
-	if (view === undefined || sameSet(view.masked, masks)) return;
-	console.error(
-		`\`masked\` changed; the running sandbox takes it after: playpen stop && playpen start`,
-	);
-}
-
-/**
- * A start that attaches to a running VM keeps the view it booted with, so one
- * of another `FUSEVIEW_VERSION` runs on until the VM restarts. Never refuses:
- * the view still masks.
- */
-async function checkViewVersion(sb: Sandbox): Promise<void> {
-	const view = await liveView(sb.sandbox);
-	if (view === undefined || view.version === FUSEVIEW_VERSION) return;
-	console.error(
-		"warning: this sandbox runs an older masking view; `playpen stop && playpen start` to pick up the new one",
-	);
+	if (view === undefined) return;
+	if (!sameSet(view.masked, masks)) {
+		console.error(
+			`\`masked\` changed; the running sandbox takes it after: playpen stop && playpen start`,
+		);
+	}
+	if (view.version !== FUSEVIEW_VERSION) {
+		console.error(
+			"warning: this sandbox runs another version of the masking view; `playpen stop && playpen start` to pick up this one",
+		);
+	}
 }
 
 /**
@@ -661,7 +656,6 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 				await prepareView();
 			await moveProjectShare(sb, existing, template.masks);
 			await checkMasksInView(sb, existing, template.masks);
-			if (lima.isRunning(existing)) await checkViewVersion(sb);
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(existing, template.memory);
 			// In every other state, including a sandbox that is already up: a
