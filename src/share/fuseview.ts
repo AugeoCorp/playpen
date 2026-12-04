@@ -127,13 +127,6 @@ function mounted(child: ChildProcess): Promise<void> {
 	});
 }
 
-async function holdsMount(
-	sandbox: string,
-	record: ViewRecord,
-): Promise<boolean> {
-	return (await mountAt(viewPaths(sandbox).mount))?.minor === record.connection;
-}
-
 function viewOf(sandbox: string, record: ViewRecord): View {
 	return {
 		path: viewPaths(sandbox).mount,
@@ -147,8 +140,9 @@ function viewOf(sandbox: string, record: ViewRecord): View {
 }
 
 /**
- * Unreferenced, so a stat that never returns from a hung view does not hold
- * this process open once it is otherwise done.
+ * A child process, since a stat from here would hold one of Node's few
+ * threadpool threads for as long as the view hangs. Unreferenced, so a stat
+ * that never returns does not hold this process open once it is otherwise done.
  */
 function probe(mountpoint: string): Promise<void> {
 	return new Promise((resolve, reject) => {
@@ -167,7 +161,8 @@ function probe(mountpoint: string): Promise<void> {
  * could cut off someone else's.
  */
 async function kill(sandbox: string, record: ViewRecord): Promise<void> {
-	if (await holdsMount(sandbox, record)) await abort(record);
+	const mount = await mountAt(viewPaths(sandbox).mount);
+	if (mount?.minor === record.connection) await abort(record);
 	await signalled(record, "SIGKILL");
 }
 

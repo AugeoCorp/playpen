@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
 import {
 	buildFuseview,
+	FUSEVIEW_VERSION,
 	fuseviewBinary,
 	fuseviewName,
 	releaseUnavailable,
@@ -159,7 +160,7 @@ describe("build", () => {
 			});
 
 			it("builds fuseview into the data directory, named for its version", async () => {
-				assert.equal(binary, join(binDir(), fuseviewName()));
+				assert.equal(binary, join(binDir(), `fuseview-v${FUSEVIEW_VERSION}`));
 				assert.equal(await readFile(binary, "utf8"), "built\n");
 			});
 
@@ -202,7 +203,7 @@ describe("build", () => {
 			});
 		});
 
-		describe("when this version was got before", () => {
+		describe("when this version was built before", () => {
 			beforeEach(async () => {
 				await buildFuseview();
 			});
