@@ -169,10 +169,10 @@ with the VM, like the inside socats, and a reattach adopts it; a reattach that
 finds it gone refuses, since qemu holds the dead mount, and says to restart the
 sandbox. A fresh boot first stops any view a killed helper left behind, and
 lazily unmounts whatever a killed view left at the mountpoint. `fuseview`'s own
-messages land in helper.log. `start` builds it, in the foreground, before it
-spawns the helper: the helper records itself only once its view serves, so one
-left building by an interrupted start would be invisible to the next, which
-would take its view away mid-boot.
+messages land in helper.log. `start` fetches or builds it, in the foreground,
+before it spawns the helper: the helper records itself only once its view
+serves, so one left building by an interrupted start would be invisible to the
+next, which would take its view away mid-boot.
 
 **The helper now stops the VM when the view fails**, the one case where it does:
 otherwise a dead helper, or a live one, leaves the VM up. Every few seconds
