@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { sshThroughControl } from "./client.ts";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { rewriteConfig, sshThroughControl } from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -36,4 +39,47 @@ test("a comma or a colon is escaped, since socat splits addresses on both", () =
 		sshThroughControl("/data/a,b/c:d/control.sock"),
 		`ssh -o "ProxyCommand=socat - 'UNIX-CONNECT:/data/a\\\\,b/c\\\\:d/control.sock'"`,
 	);
+});
+
+/** A temporary LIMA_HOME, restored and removed after the test. */
+async function limaHomeFor(t: TestContext): Promise<string> {
+	const home = await mkdtemp(join(tmpdir(), "playpen-client-"));
+	const before = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(async () => {
+		if (before === undefined) delete process.env.LIMA_HOME;
+		else process.env.LIMA_HOME = before;
+		await rm(home, { recursive: true, force: true });
+	});
+	return home;
+}
+
+test("an instance playpen did not make has its lima.yaml left as it was", async (t) => {
+	const home = await limaHomeFor(t);
+	const path = join(home, "default", "lima.yaml");
+	await mkdir(join(home, "default"));
+	await writeFile(path, '{"mounts": []}\n', "utf8");
+	await assert.rejects(
+		rewriteConfig("default", /"mounts": \[\]/g, '"mounts": [{}]', "mounts"),
+		/refusing to edit "default": not a playpen instance/,
+	);
+	assert.equal(await readFile(path, "utf8"), '{"mounts": []}\n');
+});
+
+test("a lima.yaml with two matches is left as it was", async (t) => {
+	const home = await limaHomeFor(t);
+	const yaml = '{"mounts": [{"location": "/p"}, {"location": "/p"}]}\n';
+	const path = join(home, "playpen-project", "lima.yaml");
+	await mkdir(join(home, "playpen-project"));
+	await writeFile(path, yaml, "utf8");
+	await assert.rejects(
+		rewriteConfig(
+			"playpen-project",
+			/\{"location": "\/p"\}/g,
+			'{"location": "/q"}',
+			"project share to move",
+		),
+		/has 2 project share to move, expected 1/,
+	);
+	assert.equal(await readFile(path, "utf8"), yaml);
 });
