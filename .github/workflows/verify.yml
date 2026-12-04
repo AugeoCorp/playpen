@@ -13,6 +13,26 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
+        with:
+          # The base commit, for the fuseview version check.
+          fetch-depth: 0
+
+      # A host keeps the fuseview it has for a version, so a change to filter/
+      # needs a new one.
+      - name: Check fuseview's version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- filter/; then
+            exit 0
+          fi
+          version() {
+            git show "$1:src/share/build.ts" 2> /dev/null | grep 'const FUSEVIEW_VERSION = '
+          }
+          if [ "$(version "$BASE")" = "$(version HEAD)" ]; then
+            echo "::error::fuseview source changed: bump FUSEVIEW_VERSION in src/share/build.ts"
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v5

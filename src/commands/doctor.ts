@@ -2,9 +2,11 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { defineCommand } from "citty";
 import { limaHome } from "../config.ts";
+import { exists } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
+import { fuseviewName, fuseviewPath } from "../share/build.ts";
 import { FUSE_CONNECTIONS } from "../share/fuseview.ts";
 import { mountAt } from "../share/mountinfo.ts";
 
@@ -153,7 +155,7 @@ async function checkMasking(): Promise<Check[]> {
 		];
 	}
 	return [
-		await checkGo(),
+		await checkFuseview(),
 		await checkDevFuse(),
 		await checkFusermount(),
 		await checkFusectl(),
@@ -163,17 +165,31 @@ async function checkMasking(): Promise<Check[]> {
 const FOR_MASKED = "only a project with `masked` needs it";
 
 /**
- * The masking view is built from `filter/` on first use. Warnings, not
- * failures: a project with no `masked` entries never builds or mounts one.
+ * Which `fuseview` a masked start will use, in the order it looks: the one in
+ * the data directory, a build with the `go` on PATH. Warnings, not failures: a
+ * project with no `masked` entries never needs one.
  */
+async function checkFuseview(): Promise<Check> {
+	const name = fuseviewName();
+	const path = fuseviewPath(name);
+	if (await exists(path)) {
+		return { status: "ok", label: "fuseview", detail: `at ${path}` };
+	}
+	return checkGo();
+}
+
 async function checkGo(): Promise<Check> {
 	const path = await which("go");
 	return path
-		? { status: "ok", label: "go", detail: `at ${path}` }
+		? {
+				status: "ok",
+				label: "fuseview",
+				detail: `builds from filter/ on first use, with the \`go\` at ${path}`,
+			}
 		: {
 				status: "warn",
-				label: "go",
-				detail: `not on PATH; install Go (${FOR_MASKED})`,
+				label: "fuseview",
+				detail: `not on this host, and no \`go\` on PATH to build it; install Go (${FOR_MASKED})`,
 			};
 }
 
