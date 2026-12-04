@@ -44,3 +44,22 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: "filter/go.mod"
+          cache-dependency-path: "filter/go.sum"
+
+      - name: Check Go formatting
+        working-directory: filter
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+
+      - name: Run go vet
+        working-directory: filter
+        run: go vet ./...
+
+      - name: Run Go tests
+        working-directory: filter
+        # -v prints each skip, so a runner that cannot mount FUSE says so.
+        run: go test -v ./...
