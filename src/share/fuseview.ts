@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { isLive, owner } from "../session/proc.ts";
 import { capture } from "../sh.ts";
 import { sleep } from "../time.ts";
-import { buildFuseview, fuseviewBinary } from "./build.ts";
+import { buildFuseview, FUSEVIEW_VERSION, fuseviewBinary } from "./build.ts";
 import { mountAt } from "./mountinfo.ts";
 import {
 	readViewRecord,
@@ -68,7 +68,12 @@ export async function startView(
 			`fuseview said ready, but nothing is mounted at ${paths.mount}`,
 		);
 	}
-	const record = { ...identity, masked: [...masked], connection: mount.minor };
+	const record = {
+		...identity,
+		masked: [...masked],
+		connection: mount.minor,
+		version: FUSEVIEW_VERSION,
+	};
 	await writeViewRecord(sandbox, record);
 	return viewOf(sandbox, record);
 }
@@ -133,6 +138,7 @@ function viewOf(sandbox: string, record: ViewRecord): View {
 	return {
 		path: viewPaths(sandbox).mount,
 		masked: record.masked,
+		version: record.version,
 		alive: () => isLive(record),
 		probe: () => probe(viewPaths(sandbox).mount),
 		kill: () => kill(sandbox, record),

@@ -18,6 +18,7 @@ mock.module("./build.ts", {
 	exports: {
 		buildFuseview: async () => {},
 		fuseviewBinary: async () => binary,
+		FUSEVIEW_VERSION: 7,
 	},
 });
 
@@ -211,6 +212,10 @@ describe("fuseview", () => {
 
 			it("records the view's FUSE connection, for aborting it", async () => {
 				assert.equal((await readViewRecord(SANDBOX))?.connection, 42);
+			});
+
+			it("records the fuseview version it runs, for a later start to compare", async () => {
+				assert.equal((await liveView(SANDBOX))?.version, 7);
 			});
 		});
 
@@ -559,6 +564,7 @@ describe("fuseview", () => {
 					boot: "an earlier boot",
 					masked: [".env"],
 					connection: 42,
+					version: 7,
 				});
 			});
 

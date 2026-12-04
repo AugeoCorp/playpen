@@ -22,6 +22,7 @@ import {
 } from "../image/render.ts";
 import { rewriteConfig } from "../lima/client.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
+import { FUSEVIEW_VERSION } from "../share/build.ts";
 import { baseInstanceName } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
 
@@ -59,6 +60,8 @@ let fenced = false;
 let viewBuilt: "before the fence" | "after the fence" | undefined;
 /** The masks of the view the fake says is running, if one is. */
 let viewMasks: string[] | undefined;
+/** The fuseview version that view's record holds. */
+let viewVersion = FUSEVIEW_VERSION;
 /** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
 let viewUnpreparable: string | undefined;
 /** Every yes-or-no question put to the user, and the answer each one gets. */
@@ -90,6 +93,7 @@ mock.module("../share/platform.ts", {
 				: {
 						path: "/data/share/mount",
 						masked: viewMasks,
+						version: viewVersion,
 						stop: async () => {
 							calls.push("stop the view");
 						},
@@ -242,6 +246,7 @@ async function sandboxFor(
 	asked.length = 0;
 	answer = false;
 	viewMasks = undefined;
+	viewVersion = FUSEVIEW_VERSION;
 	viewBuilt = undefined;
 	viewUnpreparable = undefined;
 	t.after(async () => {
@@ -654,6 +659,40 @@ test("a stopped masked sandbox whose only mount of the view's path is read-only 
 				c.arguments[0] ===
 				"the sandbox now shares the project through its masking view",
 		),
+	);
+});
+
+test("a start that attaches to a sandbox running an older masking view warns and attaches", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = ["node_modules"];
+	viewVersion = 0;
+	viewBuilt = undefined;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.deepEqual(
+		[lines.filter((line) => line.includes("masking view")), viewBuilt],
+		[
+			[
+				"warning: this sandbox runs an older masking view; `playpen stop && playpen start` to pick up the new one",
+			],
+			undefined,
+		],
+	);
+});
+
+test("a start that attaches to a sandbox running the masking view this playpen expects says nothing of it", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = ["node_modules"];
+	viewVersion = FUSEVIEW_VERSION;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.deepEqual(
+		lines.filter((line) => line.includes("masking view")),
+		[],
 	);
 });
 
