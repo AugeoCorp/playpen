@@ -130,6 +130,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   it.
 - Masks added or changed while the VM runs take effect at its next start,
   `playpen stop && playpen start`, and `start` warns until then.
+- If the view exits or stops responding, playpen force-stops the VM, since the
+  guest has no project without it, and says why when the session's shell returns
+  and again at the next `start`.
 - A `masked` entry that cannot be honoured, such as an absolute path, one that
   leaves the project, or a glob, stops `start` with the entry and the reason,
   rather than being skipped and shared.

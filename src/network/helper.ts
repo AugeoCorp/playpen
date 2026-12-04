@@ -6,10 +6,15 @@ import { self } from "../session/proc.ts";
 import { attach } from "../sh.ts";
 import { liveView, startView } from "../share/platform.ts";
 import {
+	abandonView,
 	readViewRequest,
 	sharesViewAsProject,
+	VIEW_PROBE_TIMEOUT_MS,
+	VIEW_STOP_REASONS,
 	type View,
+	type ViewFailure,
 	type ViewRequest,
+	writeStopReason,
 } from "../share/view.ts";
 import { sleep } from "../time.ts";
 import {
@@ -56,7 +61,7 @@ import {
  */
 
 /** Cheap: a pid file and /proc read, not a call into Lima or the guest. */
-const POLL_MS = 3_000;
+export const POLL_MS = 3_000;
 
 const GUEST_PROXY_PORT = 1080;
 
@@ -184,6 +189,13 @@ export async function runHelper(
 		say(err instanceof Error ? err.message : String(err));
 		return 1;
 	}
+	const unsupervise =
+		view === undefined
+			? undefined
+			: superviseView(sandbox, view, {
+					running: () => qemuRunning(instance),
+					stop: () => lima.stop(instance, true),
+				});
 
 	const logFrom = await sizeOrZero(paths.gatekeeperLog);
 	const gatekeeper = await startGatekeeper({
@@ -235,6 +247,7 @@ export async function runHelper(
 	const teardown = async (vmGone: boolean): Promise<void> => {
 		if (stopping) return;
 		stopping = true;
+		unsupervise?.();
 		await gatekeeper.close().catch(() => {});
 		relay.kill("SIGKILL");
 		await removeSocket(paths.egress);
@@ -342,6 +355,104 @@ export async function viewForBoot(
 	const view = await startView(sandbox, request.project, request.masked);
 	say(`masking view mounted at ${view.path}`);
 	return view;
+}
+
+/** What the view's supervisor needs of the VM it serves. */
+export interface SupervisedVm {
+	running(): Promise<boolean>;
+	stop(): Promise<void>;
+}
+
+/**
+ * Checks on the view every poll while the VM is up, on a timer of its own from
+ * the moment the view is mounted or adopted, so no guest command the helper
+ * is waiting on can hold it back. Returns the function that ends it, which
+ * comes before the view is stopped on purpose.
+ */
+export function superviseView(
+	sandbox: string,
+	view: View,
+	vm: SupervisedVm,
+): () => void {
+	const check = viewCheck(sandbox, view, vm.stop);
+	let ended = false;
+	let timer: NodeJS.Timeout | undefined;
+	async function pass(): Promise<void> {
+		try {
+			// Checked just before the view: a view that goes because the VM was
+			// stopped is not a failure to report.
+			if (await vm.running()) await check();
+		} catch (err) {
+			say(`warning: could not check on the masking view: ${err}`);
+		}
+		if (!ended) timer = setTimeout(() => void pass(), POLL_MS);
+	}
+	timer = setTimeout(() => void pass(), POLL_MS);
+	return () => {
+		ended = true;
+		clearTimeout(timer);
+	};
+}
+
+/**
+ * One pass of the supervisor. A view that has exited or hung leaves the guest
+ * without its project, so the VM is stopped and the reason left for the next
+ * session to say. The supervisor runs a pass only while qemu runs, so the
+ * reason is true. What fails of taking the view down or stopping the VM is
+ * tried again on the next pass.
+ *
+ * One probe runs at a time: a hung one never returns, and the view counts as
+ * hung once it has run for `VIEW_PROBE_TIMEOUT_MS` by the monotonic clock,
+ * which a step in the host's time does not move.
+ */
+export function viewCheck(
+	sandbox: string,
+	view: View,
+	stopVm: () => Promise<void>,
+): () => Promise<void> {
+	let probingSince: number | undefined;
+	let failure: ViewFailure | undefined;
+	let abandoned = false;
+
+	async function failed(): Promise<ViewFailure | undefined> {
+		if (!(await view.alive())) return "exited";
+		if (probingSince !== undefined)
+			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
+				? "hung"
+				: undefined;
+		probingSince = performance.now();
+		void view
+			.probe()
+			.catch((err: unknown) =>
+				say(`warning: could not probe the masking view: ${err}`),
+			)
+			.finally(() => {
+				probingSince = undefined;
+			});
+		return undefined;
+	}
+
+	return async () => {
+		if (failure === undefined) {
+			const found = await failed();
+			if (found === undefined) return;
+			say(VIEW_STOP_REASONS[found]);
+			await writeStopReason(sandbox, VIEW_STOP_REASONS[found]);
+			failure = found;
+		}
+		if (!abandoned) {
+			await abandonView(view, failure).then(
+				() => {
+					abandoned = true;
+				},
+				(err: unknown) =>
+					say(`warning: could not take the masking view down: ${err}`),
+			);
+		}
+		await stopVm().catch((err: unknown) =>
+			say(`warning: could not stop the VM: ${err}`),
+		);
+	};
 }
 
 /**

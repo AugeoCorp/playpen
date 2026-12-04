@@ -17,7 +17,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
-| masks the guest cannot read: FUSE view in `filter/`                | wired; not supervised  |
+| masks the guest cannot read: FUSE view in `filter/`                | wired and supervised   |
 
 ## Known problems
 
@@ -264,8 +264,10 @@ rather than being skipped or trimmed.
       `share.json` whenever the project has any, as it asks for a policy in
       `policy.json`. `start` builds `fuseview` from `filter/` on first use,
       before it spawns the helper, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
-      the project directly, as before.
+      `<data>/share/bin/fuseview-<source hash>`; only a start that boots the VM
+      builds it, before it stops or edits anything, and one that attaches to a
+      VM running on its view builds nothing. A project with no masks shares the
+      project directly, as before.
 - [x] Gaining the first mask or losing the last moves the project share in a
       stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
       of the template a mask changes. It is the same edit that fills in a
@@ -284,10 +286,7 @@ rather than being skipped or trimmed.
       there as stopped and a hung one blocks; the inside half reads the ssh port
       from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
       pid recycled to another instance's qemu is not taken for this one.
-- [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
-      the VM and say why. Until then a view that dies leaves the guest's share
-      failing with I/O errors (nothing leaks), and one that hangs hangs the
-      guest until `playpen stop`.
+- [x] Supervision: see `docs/NETWORK.md`.
 - [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
       no Go.
 

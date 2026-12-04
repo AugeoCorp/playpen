@@ -24,6 +24,18 @@ export interface View {
 	path: string;
 	/** Fixed while the view runs; a change takes a restart of the VM. */
 	masked: string[];
+	/** Whether the view's process still runs. */
+	alive(): Promise<boolean>;
+	/**
+	 * Resolves once a stat of the mounted view returns, whatever it says, and
+	 * never while the view hangs.
+	 */
+	probe(): Promise<void>;
+	/**
+	 * Aborts the view's connection, so nothing blocked on it waits any longer,
+	 * then kills it, stopped or not.
+	 */
+	kill(): Promise<void>;
 	/** Unmounts the view and waits for it to go. */
 	stop(): Promise<void>;
 }
@@ -43,6 +55,42 @@ export interface Share {
 	): Promise<View>;
 	/** The view this sandbox's last helper mounted, if it still runs. */
 	liveView(sandbox: string): Promise<View | undefined>;
+	/**
+	 * Lazily unmounts whatever is mounted at this sandbox's view mountpoint. A
+	 * dead view's mount left there stops Lima inspecting the instance, and so
+	 * stopping it.
+	 */
+	unmountView(sandbox: string): Promise<void>;
+}
+
+/** How long the view may take to answer a stat before it counts as hung. */
+export const VIEW_PROBE_TIMEOUT_MS = 15_000;
+
+export type ViewFailure = "exited" | "hung";
+
+/**
+ * Written before the stop, which can fail, so they say it was begun; and only
+ * while qemu runs, so they are never said of a VM that was already down. The
+ * session whose shell the stop ends finds the reason there.
+ */
+export const VIEW_STOP_REASONS: Record<ViewFailure, string> = {
+	exited: "playpen is stopping the VM: the masking view exited",
+	hung: "playpen is stopping the VM: the masking view stopped responding",
+};
+
+/**
+ * The view goes before the VM: a thread blocked on a hung view, qemu's
+ * included, stays unkillable until it is gone, and `limactl stop -f` (Lima
+ * 2.2.0, `store.Inspect`) stats every mount's location and, when that fails,
+ * kills nothing. Safe to repeat after a throw partway: `kill` aborts only the
+ * connection still mounted here.
+ */
+export async function abandonView(
+	view: View,
+	failure: ViewFailure,
+): Promise<void> {
+	if (failure === "hung") await view.kill();
+	await view.stop();
 }
 
 export interface ViewPaths {
@@ -53,6 +101,8 @@ export interface ViewPaths {
 	request: string;
 	/** The running view, written once it serves. */
 	record: string;
+	/** Why the helper stopped the VM, for the next session to say. */
+	stopped: string;
 }
 
 export function viewPaths(sandbox: string): ViewPaths {
@@ -63,6 +113,7 @@ export function viewPaths(sandbox: string): ViewPaths {
 		mount: join(dir, "mount"),
 		request: join(dir, "share.json"),
 		record: join(dir, "view.json"),
+		stopped: join(dir, "stopped"),
 	};
 }
 
@@ -143,8 +194,15 @@ export function sharesViewAsProject(
 	}).test(limaYaml);
 }
 
-/** `pid`, `start` and `boot` are the view process's, not the helper's. */
-const viewRecord = ownerSchema.extend({ masked: z.array(z.string()) });
+/**
+ * `pid`, `start` and `boot` are the view process's, not the helper's.
+ * `connection` is its FUSE connection, read from mountinfo once it serves
+ * rather than from a stat, which a hung view would block.
+ */
+const viewRecord = ownerSchema.extend({
+	masked: z.array(z.string()),
+	connection: z.int(),
+});
 
 export type ViewRecord = z.infer<typeof viewRecord>;
 
@@ -164,4 +222,24 @@ export async function readViewRecord(
 	} catch {
 		return undefined;
 	}
+}
+
+export async function writeStopReason(
+	sandbox: string,
+	reason: string,
+): Promise<void> {
+	await writeAtomic(viewPaths(sandbox).stopped, `${reason}\n`);
+}
+
+export async function clearStopReason(sandbox: string): Promise<void> {
+	await unlink(viewPaths(sandbox).stopped).catch(() => {});
+}
+
+export async function readStopReason(
+	sandbox: string,
+): Promise<string | undefined> {
+	const reason = await readFile(viewPaths(sandbox).stopped, "utf8").catch(
+		() => undefined,
+	);
+	return reason?.trim();
 }
