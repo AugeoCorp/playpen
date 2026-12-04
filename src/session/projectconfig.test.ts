@@ -62,17 +62,39 @@ test("rejects empty entries and the project itself", () => {
 	assert.equal(r.rejected.length, 4);
 });
 
+test("rejects leading or trailing whitespace rather than trimming it, since it is part of the name it masks", () => {
+	const r = validateMasks(["secret ", " .env", "\tsecrets\n", "node_modules"]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, ["secret ", " .env", "\tsecrets\n"]);
+});
+
 test("rejects non-strings rather than coercing them", () => {
 	const r = validateMasks([42, null, "node_modules"]);
 	assert.deepEqual(r.masked, ["node_modules"]);
 	assert.deepEqual(r.rejected, ["42", "null"]);
 });
 
-test("strips trailing slashes and dot segments", () => {
-	assert.deepEqual(validateMasks(["target/", "./dist"]).masked, [
-		"target",
-		"dist",
+test("rejects an entry not in normal form rather than cleaning it", () => {
+	const r = validateMasks([
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target//",
+		"node_modules",
 	]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, [
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target//",
+	]);
+});
+
+test("keeps a directory named with one trailing slash, as the path without it", () => {
+	const r = validateMasks(["node_modules/", "packages/web/node_modules/"]);
+	assert.deepEqual(r.masked, ["node_modules", "packages/web/node_modules"]);
+	assert.deepEqual(r.rejected, []);
 });
 
 test("absent config yields no masks", async (t) => {

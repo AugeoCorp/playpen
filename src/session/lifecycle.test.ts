@@ -8,6 +8,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	unlink,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,6 +50,13 @@ let helperEgress = true;
 let helperUnbound: PortForward[] = [];
 /** Whether the fake fence has been brought up already in this test. */
 let fenced = false;
+/** When start built the view, if it did. */
+let viewBuilt: "before the fence" | "after the fence" | undefined;
+/** The masks of the view the fake says is running, if one is. */
+let viewMasks: string[] | undefined;
+/** Why the fake cannot prepare a view, if it cannot: no Go, or macOS. */
+let viewUnpreparable: string | undefined;
+
 /** Every yes-or-no question put to the user, and the answer each one gets. */
 const asked: string[] = [];
 let answer = false;
@@ -61,6 +69,27 @@ mock.module("../prompt.ts", {
 			asked.push(question);
 			return answer;
 		},
+	},
+});
+
+mock.module("../share/platform.ts", {
+	// @ts-expect-error @types/node still types this as `namedExports`, which the
+	// runtime has deprecated. Delete this line once the types catch up.
+	exports: {
+		async prepareView() {
+			if (viewUnpreparable !== undefined) throw new Error(viewUnpreparable);
+			viewBuilt = fenced ? "after the fence" : "before the fence";
+		},
+		liveView: async () =>
+			viewMasks === undefined
+				? undefined
+				: {
+						path: "/data/share/mount",
+						masked: viewMasks,
+						stop: async () => {
+							calls.push("stop the view");
+						},
+					},
 	},
 });
 
@@ -105,15 +134,23 @@ mock.module("../lima/client.ts", {
 		],
 		get: async (name: string) =>
 			exists ? { name, status, memory: instanceMemory } : null,
+		readConfig: async (name: string) =>
+			readFile(join(limaHome, name, "lima.yaml"), "utf8").catch(
+				() => undefined,
+			),
 		stop: async () => {
 			calls.push("stop");
 		},
 		remove: async () => {
 			calls.push("delete the VM");
 		},
-		async setMemory(_name: string, gib: number) {
+		async setMemory(name: string, gib: number) {
 			calls.push(`set memory to ${gib}GiB`);
 			instanceMemory = gib * GIB;
+			const path = join(limaHome, name, "lima.yaml");
+			const yaml = await readFile(path, "utf8").catch(() => undefined);
+			if (yaml !== undefined)
+				await writeFile(path, `${asLimaEdits(JSON.parse(yaml))}\n`, "utf8");
 		},
 		async clone(_source: string, target: string) {
 			instanceMemory = 8 * GIB;
@@ -142,6 +179,19 @@ mock.module("../lima/client.ts", {
 		},
 	},
 });
+
+/**
+ * How `limactl edit` (Lima 2.2.0) re-emits a lima.yaml written as JSON: one
+ * line, a space after each colon and comma, keys in the same order.
+ */
+function asLimaEdits(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(asLimaEdits).join(", ")}]`;
+	if (typeof value === "object" && value !== null)
+		return `{${Object.entries(value)
+			.map(([key, field]) => `${JSON.stringify(key)}: ${asLimaEdits(field)}`)
+			.join(", ")}}`;
+	return JSON.stringify(value);
+}
 
 function guestStep(script: string): string {
 	if (script.includes('"$HOME/.claude"')) return "ready ~/.claude";
@@ -177,6 +227,9 @@ async function sandboxFor(
 	status = "Running";
 	asked.length = 0;
 	answer = false;
+	viewMasks = undefined;
+	viewBuilt = undefined;
+	viewUnpreparable = undefined;
 	t.after(async () => {
 		process.env.XDG_DATA_HOME = before.xdg;
 		process.env.LIMA_HOME = before.lima;
@@ -229,11 +282,19 @@ function historyDirOf(sb: Sandbox): string {
 	);
 }
 
+function shareDirOf(sb: Sandbox): string {
+	return join(process.env.XDG_DATA_HOME ?? "", "playpen", "share", sb.sandbox);
+}
+
 test("a new sandbox mounts its own host directory, writable, over the guest's ~/.claude/projects, with the guest's modes and owners kept in xattrs there but not in the project", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
 	assert.deepEqual(await limaMounts(sb), [
-		{ location: sb.cwd, writable: true },
+		{
+			location: join(shareDirOf(sb), "mount"),
+			mountPoint: sb.cwd,
+			writable: true,
+		},
 		{
 			location: historyDirOf(sb),
 			mountPoint: "{{.Home}}/.claude/projects",
@@ -241,6 +302,262 @@ test("a new sandbox mounts its own host directory, writable, over the guest's ~/
 			"9p": { securityModel: "mapped-xattr" },
 		},
 	]);
+});
+
+const NO_MASKS = 'export default { setup: ["npm ci"] };';
+
+/** The project's own share: the first of the clone's mounts. */
+async function projectShare(sb: Sandbox): Promise<unknown> {
+	return ((await limaMounts(sb)) as unknown[])[0];
+}
+
+/** What start asked the network helper to mount, or undefined for nothing. */
+async function viewRequested(sb: Sandbox): Promise<unknown> {
+	const raw = await readFile(join(shareDirOf(sb), "share.json"), "utf8").catch(
+		() => undefined,
+	);
+	return raw === undefined ? undefined : JSON.parse(raw);
+}
+
+/**
+ * The template the sandbox was made from, as written when its project had no
+ * masks. The config itself cannot change here: a config is imported once per
+ * process.
+ */
+async function madeWithNoMasks(sb: Sandbox): Promise<void> {
+	const { defaults } = await import("../config.ts");
+	const { render, serialize } = await import("../image/render.ts");
+	const unmasked = render(baseImage, {
+		...defaults,
+		mount: { location: sb.cwd },
+	});
+	await writeFile(
+		join(
+			process.env.XDG_DATA_HOME ?? "",
+			"playpen",
+			"templates",
+			`${sb.sandbox}.yaml`,
+		),
+		`${serialize(unmasked)}\n`,
+		"utf8",
+	);
+}
+
+test("a new sandbox with masks shares its masking view at the project's own path, so the guest never reads a masked path", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	assert.deepEqual(await projectShare(sb), {
+		location: join(shareDirOf(sb), "mount"),
+		mountPoint: sb.cwd,
+		writable: true,
+	});
+});
+
+test("a new sandbox with no masks shares the project itself, at the same path", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	assert.deepEqual(await projectShare(sb), {
+		location: sb.cwd,
+		writable: true,
+	});
+});
+
+test("a sandbox with masks asks its network helper for a view of the project masking them", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
+});
+
+test("a sandbox with no masks asks its network helper for no view", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	assert.equal(await viewRequested(sb), undefined);
+});
+
+test("a sandbox made with no masks is offered a rebuild once its project masks a path, since its share is fixed when it is made", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await madeWithNoMasks(sb);
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(asked, [
+		"  rebuild it now? ~10s, discards packages and masked dirs [y/N] ",
+	]);
+});
+
+test("an accepted rebuild deletes nothing when the new sandbox's view cannot be prepared, so there is still a sandbox to start", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	await madeWithNoMasks(sb);
+	answer = true;
+	viewUnpreparable = "cannot build the masking view: go build exited 1";
+	calls.length = 0;
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message: "cannot build the masking view: go build exited 1",
+	});
+	assert.deepEqual(calls, [], "the old sandbox was touched");
+});
+
+test("a masked entry that cannot be honoured stops start, naming it and why, rather than sharing it", async (t) => {
+	const { run } = await sandboxFor(
+		t,
+		'export default { masked: ["secrets/*", "/home/x/.env", ".env"] };',
+	);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message:
+			'cannot honour these `masked` entries, so the guest would read them: "secrets/*", "/home/x/.env"\n' +
+			"  each entry must be one path inside the project, relative to it: no leading /, no . or .. segments, no doubled /, no globs, no leading or trailing spaces",
+	});
+	assert.deepEqual(calls, [], "the sandbox was started");
+});
+
+test("a stopped masked sandbox still sharing the project itself is not booted, since its masked paths would be readable", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedFromBeforeTheMount(sb);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message:
+			"this sandbox shares the project directly, so its masked paths would be readable\n" +
+			"  rebuild it: playpen remove --yes && playpen start",
+	});
+	assert.deepEqual(calls, [], "the sandbox was started");
+});
+
+/** Started again while it runs, sharing the project directly though its config masks paths. */
+async function runningWithDirectShare(
+	t: TestContext,
+): Promise<{ sb: Sandbox; said: string }> {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedFromBeforeTheMount(sb);
+	status = "Running";
+	const error = t.mock.method(console, "error", () => {});
+	await run();
+	return {
+		sb,
+		said: error.mock.calls.map((c) => String(c.arguments[0])).join("\n"),
+	};
+}
+
+test("a running masked sandbox still sharing the project itself keeps running, warning that the guest can read its masked paths until it is rebuilt", async (t) => {
+	const { said } = await runningWithDirectShare(t);
+	assert.match(
+		said,
+		/^warning: this sandbox shares the project directly, so the guest can read its masked paths\n {2}rebuild it to share them masked: playpen remove --yes && playpen start$/m,
+	);
+});
+
+test("a running masked sandbox still sharing the project itself still names its masks to its network helper, which refuses to boot it should it stop", async (t) => {
+	const { sb } = await runningWithDirectShare(t);
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
+});
+
+test("a masked sandbox whose only mount of the view's path is read-only is taken to share the project directly", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await mkdir(join(limaHome, sb.instance), { recursive: true });
+	await writeFile(
+		join(limaHome, sb.instance, "lima.yaml"),
+		`{"mounts": ${JSON.stringify([
+			{ location: sb.cwd, writable: true },
+			{ location: join(shareDirOf(sb), "mount"), writable: false },
+		])}}\n`,
+		"utf8",
+	);
+	exists = true;
+	status = "Stopped";
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), /shares the project directly/);
+});
+
+test("a running sandbox whose view masks other paths says the change takes a restart", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = [".env"];
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"`masked` changed; the running sandbox takes it after: playpen stop && playpen start",
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a running sandbox whose view masks other paths says the change takes a restart, though the config names a path twice", async (t) => {
+	const { run } = await sandboxFor(
+		t,
+		'export default { masked: ["node_modules", "node_modules"] };',
+	);
+	await run();
+	viewMasks = ["node_modules", ".env"];
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"`masked` changed; the running sandbox takes it after: playpen stop && playpen start",
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a running sandbox whose view masks the same paths says nothing of a restart", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = ["node_modules"];
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0])).join("\n");
+	assert.doesNotMatch(lines, /takes it after/);
+});
+
+test("a stopped masked sandbox builds its view before its network helper starts, so no helper is left building", async (t) => {
+	const { run } = await sandboxFor(t, BOTH);
+	await run();
+	status = "Stopped";
+	fenced = false;
+	viewBuilt = undefined;
+	await run();
+	assert.equal(viewBuilt, "before the fence");
+});
+
+test("a sandbox with no masks builds no view", async (t) => {
+	const { run } = await sandboxFor(t, NO_MASKS);
+	await run();
+	assert.equal(viewBuilt, undefined);
+});
+
+const MASKED_SIXTEEN =
+	'export default { memory: 16, masked: ["node_modules"] };';
+
+test("a new masked sandbox with a memory asks for its view", async (t) => {
+	const { sb, run } = await sandboxFor(t, MASKED_SIXTEEN);
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
+});
+
+test("a stopped masked sandbox whose memory respaced Lima's mounts starts through its view rather than being refused", async (t) => {
+	const { sb, run } = await sandboxFor(t, MASKED_SIXTEEN);
+	await run();
+	await unlink(join(shareDirOf(sb), "share.json"));
+	status = "Stopped";
+	fenced = false;
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
 });
 
 const SIXTEEN = "export default { memory: 16 };";
@@ -545,6 +862,16 @@ test("removing a stopped sandbox deletes it without starting it", async (t) => {
 	assert.deepEqual(calls, ["delete the VM"]);
 });
 
+test("removing a sandbox stops a masking view its killed helper left running", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await run();
+	viewMasks = ["node_modules"];
+	const { destroy } = await import("./lifecycle.ts");
+	calls.length = 0;
+	await destroy(sb);
+	assert.deepEqual(calls, ["stop", "delete the VM", "stop the view"]);
+});
+
 test("removing a sandbox keeps its Claude history on the host", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
@@ -598,7 +925,7 @@ test("the remove prompt says a sandbox from before the history mount has its his
 });
 
 test("a rebuild offered to a sandbox from before the history mount says its history goes with it", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
 	await stoppedFromBeforeTheMount(sb);
 	await templateChangedSinceCreation(sb);
 	const said = t.mock.method(console, "error", () => {});

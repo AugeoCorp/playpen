@@ -1,3 +1,5 @@
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import { defineCommand } from "citty";
 import { limaHome } from "../config.ts";
 import * as lima from "../lima/client.ts";
@@ -133,6 +135,69 @@ async function checkSocat(): Promise<Check> {
 			};
 }
 
+/**
+ * macOS has no view yet, so a masked project refuses to start there whatever
+ * is installed.
+ */
+async function checkMasking(): Promise<Check[]> {
+	if (process.platform === "darwin") {
+		return [
+			{
+				status: "warn",
+				label: "masked",
+				detail:
+					"not supported on macOS yet; a project with `masked` will not start",
+			},
+		];
+	}
+	return [await checkGo(), await checkDevFuse(), await checkFusermount()];
+}
+
+const FOR_MASKED = "only a project with `masked` needs it";
+
+/**
+ * The masking view is built from `filter/` on first use. Warnings, not
+ * failures: a project with no `masked` entries never builds or mounts one.
+ */
+async function checkGo(): Promise<Check> {
+	const path = await which("go");
+	return path
+		? { status: "ok", label: "go", detail: `at ${path}` }
+		: {
+				status: "warn",
+				label: "go",
+				detail: `not on PATH; install Go (${FOR_MASKED})`,
+			};
+}
+
+async function checkDevFuse(): Promise<Check> {
+	try {
+		await access("/dev/fuse", constants.R_OK | constants.W_OK);
+		return {
+			status: "ok",
+			label: "/dev/fuse",
+			detail: "readable and writable",
+		};
+	} catch {
+		return {
+			status: "warn",
+			label: "/dev/fuse",
+			detail: `missing, or this user cannot open it (${FOR_MASKED})`,
+		};
+	}
+}
+
+async function checkFusermount(): Promise<Check> {
+	const path = await which("fusermount3");
+	return path
+		? { status: "ok", label: "fusermount3", detail: `at ${path}` }
+		: {
+				status: "warn",
+				label: "fusermount3",
+				detail: `not on PATH; install fuse3 (${FOR_MASKED})`,
+			};
+}
+
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
@@ -167,6 +232,7 @@ export default defineCommand({
 			await checkLimaHomeFs(),
 			await checkBwrap(),
 			await checkSocat(),
+			...(await checkMasking()),
 			await checkInstances(),
 		];
 

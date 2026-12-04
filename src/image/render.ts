@@ -8,9 +8,18 @@ export interface ImageOptions {
 	mountType: "9p" | "virtiofs" | "reverse-sshfs";
 }
 
+/**
+ * The project's read-write share: the project itself, at the same path inside
+ * the guest, or its masking view shown at the project's path.
+ */
+export interface ProjectMount {
+	location: string;
+	/** Absent when the guest path is `location` itself. */
+	mountPoint?: string;
+}
+
 export interface SandboxOptions extends ImageOptions {
-	/** Host directory to mount read-write, at the same path inside the guest. */
-	mount: string;
+	mount: ProjectMount;
 }
 
 export interface Rendered {
@@ -107,7 +116,9 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 		'  store="/var/lib/playpen/masks/$rel"',
 		'  mkdir -p "$store"',
 		'  chown "$owner" "$store"',
-		// Creates an empty directory on the host share when the path is absent; a bind mount needs a target.
+		// A path the view masks has its placeholder here already. One masked
+		// since the view started is not in it, so this creates it in the host's
+		// project too, and the view masks it from the next start.
 		'  mkdir -p "$target"',
 		'  if ! mountpoint -q "$target"; then',
 		'    mount --bind "$store" "$target"',
@@ -119,7 +130,7 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 function build(
 	def: ImageDef,
 	opts: ImageOptions,
-	mount: string | null,
+	mount: ProjectMount | null,
 ): Rendered {
 	const hash = imageHash(def);
 	const provision: ProvisionEntry[] = [];
@@ -169,7 +180,7 @@ function build(
 		disk: opts.disk,
 		// On by default on Linux x86_64; a ~100MB download nothing here uses.
 		containerd: { system: false, user: false },
-		mounts: mount === null ? [] : [{ location: mount, writable: true }],
+		mounts: mount === null ? [] : [{ ...mount, writable: true }],
 		mountType: opts.mountType,
 		provision,
 		probes: [

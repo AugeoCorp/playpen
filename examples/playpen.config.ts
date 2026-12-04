@@ -3,7 +3,7 @@ export default {
 	// The sandbox's memory in GiB. Without it, 8.
 	memory: 16,
 
-	// Guest-local storage for paths that are slow or platform-specific on the share.
+	// Paths the guest never reads; it gets its own storage there instead.
 	masked: ["node_modules"],
 
 	// Host directories the guest may read, each at its own path. Each one is approved separately.

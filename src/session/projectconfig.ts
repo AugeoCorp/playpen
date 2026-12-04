@@ -80,22 +80,29 @@ export interface PlaypenConfig {
 	memory?: number;
 
 	/**
-	 * Project-relative paths, directories or files, given guest-local storage
-	 * instead of the 9p share.
+	 * Project-relative paths, directories or files, that are simply not in the
+	 * mount: the guest can only read or write a file whose current path is
+	 * inside the project and not masked. The project reaches the guest through
+	 * a view in which each one is an empty, read-only placeholder. Over the
+	 * placeholder the guest binds its own writable copy on the VM disk, so host
+	 * and guest keep separate contents there, as they must for native modules
+	 * and toolchain builds.
 	 *
-	 * Two reasons, neither of them privacy: the 9p share is slow, and host and
-	 * guest frequently need different contents at the same path — native modules
-	 * and toolchain builds are per-platform, so one copy cannot serve both.
+	 * Hard links keep their names. Symlinked folders above an entry aren't
+	 * followed, so list the real path. Masking a symlink hides only the link.
+	 * A deleted file follows its last name, as /proc reports it, with
+	 * " (deleted)" on the end. A file the guest holds open can't be read or
+	 * written where it now lives after the host moves it onto a masked path or
+	 * out of the project; the guest's kernel may still serve its cached copy.
 	 *
-	 * Masked, not hidden: the host's copy stays mounted underneath, and the
-	 * guest has passwordless root and can unmount the mask. Keep secrets outside
-	 * the project directory.
-	 *
-	 * A path missing on the host is created by the guest as an empty directory:
-	 * create a masked file on the host first.
+	 * Each placeholder, and the guest's copy over it, is a file if the host has
+	 * a file there when the VM starts and a directory otherwise, so create a
+	 * masked file on the host first. Masks added while the VM runs take effect
+	 * at its next start.
 	 *
 	 * One concrete relative path per entry; a bind mount needs a single target,
-	 * so globs are unsupported.
+	 * so globs are unsupported. An entry that is absolute, not in normal form,
+	 * leaves the project or is a glob stops `start` rather than being skipped.
 	 */
 	masked?: string[];
 
@@ -153,7 +160,7 @@ export interface LoadedConfig {
 	mounts: string[];
 	setup: string[];
 	network: LoadedNetwork;
-	/** `masked` entries dropped by validation, verbatim, for warning about. */
+	/** `masked` entries dropped by validation, verbatim; any one stops `start`. */
 	rejected: string[];
 	/** `mounts` entries dropped by validation, verbatim. */
 	rejectedMounts: string[];
@@ -192,19 +199,21 @@ function lenientList<T>(entry: z.ZodType<T>) {
 /**
  * A mask becomes a mount target inside the project, so anything that escapes
  * the project directory would let the config bind-mount over arbitrary guest
- * paths.
+ * paths. Surrounding whitespace is refused, not trimmed: it is part of a file
+ * name, so `"secret "` trimmed would mask `secret` and leave `secret ` readable.
+ * An entry not in normal form, such as `./.env` or `config/../.env`, is
+ * refused rather than cleaned, so each entry is the path it masks. One
+ * trailing `/` marks a directory, as in `.gitignore`, and is dropped: it names
+ * the same path.
  */
 const maskEntry = z
 	.string()
-	.trim()
+	.refine((entry) => entry === entry.trim())
 	.refine((entry) => !entry.startsWith("/"))
-	.transform((entry) => normalize(entry).replace(/^\/+|\/+$/g, ""))
+	.transform((entry) => entry.replace(/\/$/, ""))
+	.refine((path) => path === normalize(path) && !path.endsWith("/"))
 	.refine(
-		(clean) =>
-			clean !== "" &&
-			clean !== "." &&
-			!clean.startsWith("..") &&
-			!clean.includes("*"),
+		(path) => path !== "." && !path.startsWith("..") && !path.includes("*"),
 	);
 
 /**

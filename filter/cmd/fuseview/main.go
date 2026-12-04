@@ -55,7 +55,9 @@ func run(project, mountpoint string, masked []string) error {
 	case <-stop:
 		// Not server.Unmount: it waits for the view to go everywhere, and a
 		// copy in another mount namespace keeps it up until fuseview exits.
-		return exec.Command("fusermount3", "-u", "-z", mountpoint).Run()
+		lazy := exec.Command("fusermount3", "-u", "-z", mountpoint)
+		lazy.Stderr = os.Stderr
+		return lazy.Run()
 	case <-served:
 		return errors.New("the view was unmounted from outside")
 	}

@@ -17,7 +17,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
-| masks the guest cannot read: FUSE view in `filter/`                | view built, not wired  |
+| masks the guest cannot read: FUSE view in `filter/`                | wired; not supervised  |
 
 ## Known problems
 
@@ -226,14 +226,22 @@ branch.
 
 ### 7. Masks the guest cannot read
 
-Today a mask is a guest-side bind over the 9p share, which the guest's root can
-lift. The replacement serves Lima's 9p share from a FUSE view of the project,
-mounted on the host as the user, in which every masked path is an empty,
-read-only placeholder whatever the host does to the file behind it. The view
-stays live and read-write, and `.env` stays a normal file on the host.
+Lima's 9p share is served from a FUSE view of the project, mounted on the host
+as the user, in which every masked path is an empty, read-only placeholder
+whatever the host does to the file behind it. The view stays live and
+read-write, and `.env` stays a normal file on the host. The guest-side bind
+still goes over each placeholder, so the guest has a writable copy of its own.
 
 The rule: **the guest can only read or write a file whose current path is inside
 the project and not masked.**
+
+Masks added while a VM runs take effect at its next start, and `start` warns
+until then. A sandbox whose clone still shares the project directly is never
+booted with masks; `start` refuses and says to rebuild it, and the network
+helper refuses again from the lima.yaml Lima boots, so a VM that stops after
+`start` looked is not booted that way either. A `masked` entry that cannot be
+honoured, one with leading or trailing whitespace included, stops `start` too,
+rather than being skipped or trimmed.
 
 - [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
       macOS backend can reuse it; `cmd/fuseview` is the Linux view. It checks
@@ -244,10 +252,24 @@ the project and not masked.**
       refuses the guest creating at a masked path, and refuses renaming,
       linking, symlinking or removing at, under or above one. It answers statfs
       for placeholders (zeros crash qemu's 9p server). Host-side `go test`
-      mounts it; nothing VM-side yet.
-- [ ] `start` mounts the view and shares it instead of the project, and stops it
-      with the VM. The interface is in `filter/cmd/fuseview/main.go`.
-- [ ] README: Requirements gains fuse3, and `masked` describes the view.
+      mounts it.
+- [x] `start` shares the view instead of the project, at the project's path in
+      the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
+      (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
+      network helper mounts the view before the VM boots, adopts it on a
+      reattach, and stops it once the VM is gone; `start` names the masks in
+      `share.json` whenever the project has any, as it asks for a policy in
+      `policy.json`. `start` builds `fuseview` from `filter/` on first use,
+      before it spawns the helper, with the `go` on PATH, into
+      `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
+      the project directly, as before.
+- [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
+- [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
+      the VM and say why. Until then a view that dies leaves the guest's share
+      failing with I/O errors (nothing leaks), and one that hangs hangs the
+      guest until `playpen stop`.
+- [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
+      no Go.
 
 What the rule means:
 
