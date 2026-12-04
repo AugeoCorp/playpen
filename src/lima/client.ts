@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { limaHome } from "../config.ts";
 import { exists } from "../fs.ts";
 import { fencePaths } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
@@ -101,6 +104,25 @@ export async function clone(source: string, target: string): Promise<void> {
 	mustSucceed(
 		"limactl clone",
 		await capture(LIMACTL, ["clone", "--tty=false", source, target]),
+	);
+}
+
+/**
+ * The instance's own lima.yaml, which it boots from, or undefined when there is
+ * none to read.
+ */
+export async function readConfig(name: string): Promise<string | undefined> {
+	return readFile(join(limaHome(), name, "lima.yaml"), "utf8").catch(
+		() => undefined,
+	);
+}
+
+/** Takes effect when the instance next boots; Lima refuses a running one. */
+export async function setMemory(name: string, gib: number): Promise<void> {
+	assertOurs("edit", name);
+	mustSucceed(
+		"limactl edit",
+		await capture(LIMACTL, ["edit", "--tty=false", `--memory=${gib}`, name]),
 	);
 }
 

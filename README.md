@@ -2,9 +2,10 @@
 
 Per-project [Lima](https://lima-vm.io) VMs for running coding agents without
 handing them your host filesystem. The project directory is mounted read-write
-at the same path inside the guest, and the sandbox's own Claude history
-directory at `~/.claude/projects`. Nothing else of yours is, unless the project
-config asks for a directory read-only and you approve it.
+at the same path inside the guest, minus the paths the project config masks, and
+the sandbox's own Claude history directory at `~/.claude/projects`. Nothing else
+of yours is, unless the project config asks for a directory read-only and you
+approve it.
 
 ```
 cd ~/projects/api
@@ -19,6 +20,9 @@ playpen claude
 - [bubblewrap](https://github.com/containers/bubblewrap) and
   [socat](http://www.dest-unreach.org/socat/), for the network fence
   (`brew install socat` on a Homebrew host)
+- For a project with `masked`: FUSE (`/dev/fuse`, and `fusermount3` from fuse3),
+  and Go 1.21 or newer, which builds the masking view from `filter/` on first
+  use, fetching the Go version `filter/go.mod` names
 
 `playpen doctor` checks all of it.
 
@@ -84,16 +88,52 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 
 | Key       | Type                                                                                                                                                   | Effect                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `masked`  | `string[]`                                                                                                                                             | Project-relative dirs given guest-local storage, not 9p                                                                             |
+| `memory`  | `number`                                                                                                                                               | The sandbox's memory in GiB. Default 8.                                                                                             |
+| `masked`  | `string[]`                                                                                                                                             | Project-relative paths the guest never reads, guarded by path, not content; it gets its own writable copy at each                   |
 | `mounts`  | `string[]`                                                                                                                                             | Host dirs mounted read-only at the same path in the guest, each approved separately                                                 |
 | `setup`   | `string[]`                                                                                                                                             | Shell commands run in the guest, after masks, in order                                                                              |
 | `network` | `{ allow?: string[]; mode?: "enforce" \| "log"; ports?: (number \| { host: number; guest: number })[]; secrets?: { env: string; hosts: string[] }[] }` | Hosts this project may reach, on top of the ones playpen ships, host ports it sees at its own `localhost`, and credentials it names |
 
-- `masked` gives host and guest their own copy of a path: the 9p share is slow,
-  and the two often need different contents there — native modules and toolchain
-  builds are per-platform, and the environments drift.
-- Masked is not hidden. The host copy stays mounted underneath and the guest has
-  root. Keep secrets outside the project.
+- `memory` is a whole number of GiB, `16` for 16 GiB. An existing sandbox takes
+  a new value the next time its VM boots, with nothing rebuilt; one that is
+  running says so and waits for `playpen stop && playpen start`. Taking the key
+  out leaves the memory where it was. A value that is not a whole number above
+  zero stops the config loading rather than being skipped.
+- `masked` paths are simply not in the mount. The rule: the guest can only read
+  or write a file whose current path is inside the project and not masked. The
+  project reaches the guest through a view, run on the host, in which each
+  masked path is an empty, read-only placeholder: a file if the host has a file
+  there when the VM starts, a directory otherwise. Create a masked file on the
+  host before starting. What the rule means:
+  - Hard links keep their names: after `ln .env x` on the host the guest reads
+    and writes `x`.
+  - Symlinked folders above an entry aren't followed, so list the real path.
+  - Masking a symlink hides only the link: list the target too.
+  - A deleted file follows its last name; if that was masked it stays
+    unreadable.
+  - A file the guest holds open can't be read or written where it now lives
+    after the host moves it onto a masked path or out of the project. The
+    guest's own kernel may still serve its cached copy of the old contents, and
+    the guest's writes never reach the host.
+  - The guest can never read a masked path. A guest write, truncate or attribute
+    change that races the host renaming that same file onto a masked path can
+    land; the guest still can't read it back.
+- Over each placeholder the guest binds its own writable copy, a file or a
+  directory to match. It starts empty, lives on the VM's disk rather than the
+  slow 9p share, and survives stop and start. Host and guest keep separate
+  contents there: a `node_modules` built for each platform, or the guest's own
+  `.env`.
+- Whether a sandbox shares a view is fixed when it is made, so a project that
+  gains its first mask or loses its last is offered a rebuild, as is every
+  sandbox masked before the view existed. The offer repeats on every start until
+  it is taken. Until then a stopped sandbox with masks does not start, since the
+  guest would read its masked paths, and one already running keeps running with
+  a warning.
+- Masks added or changed while the VM runs take effect at its next start,
+  `playpen stop && playpen start`.
+- A `masked` entry that cannot be honoured, such as an absolute path, one that
+  leaves the project, or a glob, stops `start` with the entry and the reason,
+  rather than being skipped and shared.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and

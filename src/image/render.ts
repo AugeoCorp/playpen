@@ -8,9 +8,18 @@ export interface ImageOptions {
 	mountType: "9p" | "virtiofs" | "reverse-sshfs";
 }
 
+/**
+ * The project's read-write share: the project itself, at the same path inside
+ * the guest, or its masking view shown at the project's path.
+ */
+export interface ProjectMount {
+	location: string;
+	/** Absent when the guest path is `location` itself. */
+	mountPoint?: string;
+}
+
 export interface SandboxOptions extends ImageOptions {
-	/** Host directory to mount read-write, at the same path inside the guest. */
-	mount: string;
+	mount: ProjectMount;
 }
 
 export interface Rendered {
@@ -78,7 +87,12 @@ function guard(hash: string, name: string, body: string): string {
  * resolved yaml, which playpen cannot add provision entries to.
  *
  * Backing storage is on the VM disk, which keeps it off 9p and lets an install
- * survive stop/start.
+ * survive stop/start. An entry that is a file at the target gets a file, any
+ * other a directory, including one absent from the host: the guest cannot tell
+ * a file-to-be from a directory-to-be. Files are stored apart from
+ * directories, so an entry that changes kind never meets a store of the other
+ * kind, and each file under one flat name, so masking `a` and later `a/b` (or
+ * the reverse) never needs a file store to also be a directory.
  */
 export function maskScript(mount: string, masks: readonly string[]): string {
 	const quoted = masks.map((m) => `'${m.replace(/'/g, `'\\''`)}'`).join(" ");
@@ -90,10 +104,21 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 		'owner="$(stat -c "%u:%g" "$MOUNT")"',
 		`for rel in ${quoted}; do`,
 		'  target="$MOUNT/$rel"',
+		'  if [ -f "$target" ] && [ ! -L "$target" ]; then',
+		// "%" is escaped before "/", so two entries never get the same name.
+		`    store="/var/lib/playpen/mask-files/$(printf '%s' "$rel" | sed 's/%/%25/g; s|/|%2F|g')"`,
+		"    mkdir -p /var/lib/playpen/mask-files",
+		'    touch "$store"',
+		'    chown "$owner" "$store"',
+		'    mountpoint -q "$target" || mount --bind "$store" "$target"',
+		"    continue",
+		"  fi",
 		'  store="/var/lib/playpen/masks/$rel"',
 		'  mkdir -p "$store"',
 		'  chown "$owner" "$store"',
-		// Creates an empty directory on the host share when the path is absent; a bind mount needs a target.
+		// A path the view masks has its placeholder here already. One masked
+		// since the view started is not in it, so this creates it in the host's
+		// project too, and the view masks it from the next start.
 		'  mkdir -p "$target"',
 		'  if ! mountpoint -q "$target"; then',
 		'    mount --bind "$store" "$target"',
@@ -105,7 +130,7 @@ export function maskScript(mount: string, masks: readonly string[]): string {
 function build(
 	def: ImageDef,
 	opts: ImageOptions,
-	mount: string | null,
+	mount: ProjectMount | null,
 ): Rendered {
 	const hash = imageHash(def);
 	const provision: ProvisionEntry[] = [];
@@ -155,7 +180,7 @@ function build(
 		disk: opts.disk,
 		// On by default on Linux x86_64; a ~100MB download nothing here uses.
 		containerd: { system: false, user: false },
-		mounts: mount === null ? [] : [{ location: mount, writable: true }],
+		mounts: mount === null ? [] : [{ ...mount, writable: true }],
 		mountType: opts.mountType,
 		provision,
 		probes: [

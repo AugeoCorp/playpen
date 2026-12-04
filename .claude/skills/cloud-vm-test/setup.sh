@@ -9,11 +9,22 @@ NODE_VERSION=24.11.1
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 
 if ! command -v qemu-system-x86_64 >/dev/null || ! command -v socat >/dev/null ||
-	! command -v bwrap >/dev/null || ! command -v ssh-keygen >/dev/null; then
+	! command -v bwrap >/dev/null || ! command -v ssh-keygen >/dev/null ||
+	! command -v fusermount3 >/dev/null; then
 	apt-get update -qq
 	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-		qemu-system-x86 qemu-utils socat bubblewrap openssh-client genisoimage
+		qemu-system-x86 qemu-utils socat bubblewrap openssh-client genisoimage fuse3
 fi
+
+# A masked project builds its view with Go; the image may carry one already.
+if ! command -v go >/dev/null && [ ! -x /usr/local/go/bin/go ]; then
+	apt-get update -qq
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq golang-go
+fi
+
+# The masking view mounts as the test user. Distros ship /dev/fuse 0666; the
+# container's is root's alone.
+chmod 666 /dev/fuse
 
 if [ "$(limactl --version 2>/dev/null)" != "limactl version $LIMA_VERSION" ]; then
 	tmp=$(mktemp -d)
@@ -57,7 +68,7 @@ cat >/usr/local/bin/as_runner <<'EOF'
 #!/bin/sh
 exec setpriv --reuid runner --regid runner --init-groups \
 	env -i HOME=/home/runner USER=runner TERM="${TERM:-xterm}" \
-	PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin \
+	PATH=/opt/node/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/go/bin \
 	XDG_DATA_HOME=/home/runner/pp-data NODE_EXTRA_CA_CERTS=/opt/ca-bundle.crt \
 	HTTPS_PROXY="$HTTPS_PROXY" HTTP_PROXY="$HTTP_PROXY" NO_PROXY="$NO_PROXY" \
 	https_proxy="$HTTPS_PROXY" http_proxy="$HTTP_PROXY" no_proxy="$NO_PROXY" \
