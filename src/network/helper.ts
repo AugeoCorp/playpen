@@ -3,7 +3,7 @@ import { unlink } from "node:fs/promises";
 import { exists, readAppended, sizeOrZero, writeAtomic } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { self } from "../session/proc.ts";
-import { attach, capture } from "../sh.ts";
+import { attach } from "../sh.ts";
 import { liveView, startView } from "../share/platform.ts";
 import {
 	readViewRequest,
@@ -21,6 +21,7 @@ import {
 	killFenceLeftovers,
 	liveHelper,
 	policyStamp,
+	qemuRunning,
 	readPolicy,
 	removeSocket,
 	writeHelper,
@@ -54,7 +55,7 @@ import {
  * failure to boot can be read afterwards.
  */
 
-/** Cheap: a `limactl list` is a status file read, not a call into the guest. */
+/** Cheap: a pid file and /proc read, not a call into Lima or the guest. */
 const POLL_MS = 3_000;
 
 const GUEST_PROXY_PORT = 1080;
@@ -70,21 +71,8 @@ function say(text: string): void {
 	console.error(`[${new Date().toISOString()}] ${text}`);
 }
 
-/**
- * A limactl that cannot answer is read as "gone" rather than retried: the
- * consequence is that the gatekeeper shuts down and the sandbox loses egress
- * until the next `playpen start`, which is the direction to fail in.
- */
-async function vmRunning(instance: string): Promise<boolean> {
-	try {
-		return lima.isRunning(await lima.get(instance));
-	} catch {
-		return false;
-	}
-}
-
 async function waitWhileRunning(instance: string): Promise<void> {
-	while (await vmRunning(instance)) await sleep(POLL_MS);
+	while (await qemuRunning(instance)) await sleep(POLL_MS);
 }
 
 /**
@@ -110,9 +98,9 @@ async function reloadPolicy(sandbox: string): Promise<Policy> {
 /**
  * Waits for the VM to go away, keeping the gatekeeper's policy in step with
  * the file `playpen start` writes -- which is how a sandbox that is already up
- * picks up a tightened allow list. `stamp` is the file the current policy
- * came from; `swap` is told the new stamp with the policy so it can report
- * what is now applied.
+ * picks up a tightened allow list. `stamp` is the file the current policy came
+ * from; `swap` is told the new stamp with the policy so it can report what is
+ * now applied.
  */
 async function serveWhileRunning(
 	sandbox: string,
@@ -120,8 +108,9 @@ async function serveWhileRunning(
 	stamp: string,
 	swap: (policy: Policy, stamp: string) => Promise<void>,
 ): Promise<void> {
-	while (await vmRunning(instance)) {
+	for (;;) {
 		await sleep(POLL_MS);
+		if (!(await qemuRunning(instance))) return;
 		const now = await policyStamp(sandbox);
 		if (now === stamp) continue;
 		stamp = now;
@@ -551,7 +540,7 @@ export async function runInside(
 		return code;
 	}
 
-	const port = await sshPort(instance);
+	const port = await lima.sshPort(instance);
 	const control = socatListen(paths.control, `TCP:127.0.0.1:${port}`);
 	await writeAtomic(paths.ready, `${port}\n`);
 
@@ -559,21 +548,4 @@ export async function runInside(
 	control.kill("SIGKILL");
 	egress.kill("SIGKILL");
 	return 0;
-}
-
-/** Reassigned on every `limactl start`, so it is read after the VM is up. */
-async function sshPort(instance: string): Promise<number> {
-	const { code, stdout, stderr } = await capture("limactl", [
-		"list",
-		"--format",
-		"{{.SSHLocalPort}}",
-		instance,
-	]);
-	const port = Number(stdout.trim());
-	if (code !== 0 || !Number.isInteger(port) || port <= 0) {
-		throw new Error(
-			`cannot read the ssh port of ${instance}: ${stderr.trim()}`,
-		);
-	}
-	return port;
 }

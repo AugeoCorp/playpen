@@ -1,6 +1,6 @@
 # Plan
 
-Updated 2026-12-02. Design and reasoning are in `spec.md`; constraints that must
+Updated 2026-12-03. Design and reasoning are in `spec.md`; constraints that must
 not be inverted are in `AGENTS.md`. The network fence's mechanism is in
 `docs/NETWORK.md`. Update this when status changes.
 
@@ -278,6 +278,12 @@ rather than being skipped or trimmed.
       start, so a masked sandbox never boots sharing the project directly.
       Whether the view runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
+- [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
+      and /proc, matching qemu's `-pidfile` to the instance, never from
+      `limactl list`, which stats every mount's location, so a dead view reads
+      there as stopped and a hung one blocks; the inside half reads the ssh port
+      from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
+      pid recycled to another instance's qemu is not taken for this one.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share
       failing with I/O errors (nothing leaks), and one that hangs hangs the
