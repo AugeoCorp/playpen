@@ -15,7 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock, type TestContext, test } from "node:test";
 import { baseImage } from "../image/base.ts";
-import { imageHash } from "../image/render.ts";
+import {
+	type ImageOptions,
+	imageHash,
+	type ProjectMount,
+} from "../image/render.ts";
+import { rewriteConfig } from "../lima/client.ts";
 import type { Policy, PortForward } from "../network/policy.ts";
 import { baseInstanceName } from "./identity.ts";
 import type { Sandbox } from "./lifecycle.ts";
@@ -32,7 +37,7 @@ let limaHome = "";
 /** Whether the fake has been cloned into existence yet, so `stop` has something to stop. */
 let exists = false;
 /** What the fake reports for an instance that exists; a test stops it. */
-let status: "Running" | "Stopped" = "Running";
+let status: "Running" | "Stopped" | "Broken" = "Running";
 /** The policy the sandbox was brought up behind, as the fence was handed it. */
 let fencedWith: Policy | null = null;
 const GIB = 2 ** 30;
@@ -129,9 +134,12 @@ mock.module("../lima/client.ts", {
 	// runtime has deprecated. Delete this line once the types catch up.
 	exports: {
 		isRunning: (i: { status: string } | null) => i?.status === "Running",
+		isStopped: (i: { status: string }) => i.status === "Stopped",
 		list: async () => [
 			{ name: baseInstanceName(imageHash(baseImage), "2026-09-16") },
 		],
+		// The real one: it edits the file these tests read back.
+		rewriteConfig,
 		get: async (name: string) =>
 			exists ? { name, status, memory: instanceMemory } : null,
 		readConfig: async (name: string) =>
@@ -211,10 +219,11 @@ function guestStep(script: string): string {
 async function sandboxFor(
 	t: TestContext,
 	config: string | undefined,
+	directory = "project",
 ): Promise<{ sb: Sandbox; run: () => Promise<unknown> }> {
 	const root = await mkdtemp(join(tmpdir(), "playpen-lifecycle-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
-	const project = join(root, "project");
+	const project = join(root, directory);
 	await mkdir(project, { recursive: true });
 	if (config !== undefined)
 		await writeFile(join(project, "playpen.config.js"), config, "utf8");
@@ -318,7 +327,7 @@ test("a new sandbox mounts its own host directory, writable, over the guest's ~/
 const NO_MASKS = 'export default { setup: ["npm ci"] };';
 
 /** The project's own share: the first of the clone's mounts. */
-async function projectShare(sb: Sandbox): Promise<unknown> {
+async function limaProjectShare(sb: Sandbox): Promise<unknown> {
 	return ((await limaMounts(sb)) as unknown[])[0];
 }
 
@@ -330,34 +339,69 @@ async function viewRequested(sb: Sandbox): Promise<unknown> {
 	return raw === undefined ? undefined : JSON.parse(raw);
 }
 
+/** Where the sandbox's masking view is shown in the guest: at the project's path. */
+function viewShareOf(sb: Sandbox): ProjectMount {
+	return { location: join(shareDirOf(sb), "mount"), mountPoint: sb.cwd };
+}
+
 /**
- * The template the sandbox was made from, as written when its project had no
- * masks. The config itself cannot change here: a config is imported once per
- * process.
+ * The template the sandbox was made from, as written when its project was
+ * shared from `mount`. The config itself cannot change here: a config is
+ * imported once per process, so a test sets what the sandbox was made with.
  */
-async function madeWithNoMasks(sb: Sandbox): Promise<void> {
+async function madeWith(
+	sb: Sandbox,
+	mount: ProjectMount,
+	image: Partial<ImageOptions> = {},
+): Promise<void> {
 	const { defaults } = await import("../config.ts");
 	const { render, serialize } = await import("../image/render.ts");
-	const unmasked = render(baseImage, {
-		...defaults,
-		mount: { location: sb.cwd },
-	});
+	const made = render(baseImage, { ...defaults, ...image, mount });
+	const dir = join(process.env.XDG_DATA_HOME ?? "", "playpen", "templates");
+	await mkdir(dir, { recursive: true });
 	await writeFile(
-		join(
-			process.env.XDG_DATA_HOME ?? "",
-			"playpen",
-			"templates",
-			`${sb.sandbox}.yaml`,
-		),
-		`${serialize(unmasked)}\n`,
+		join(dir, `${sb.sandbox}.yaml`),
+		`${serialize(made)}\n`,
 		"utf8",
 	);
+}
+
+/**
+ * A stopped sandbox made with its project shared from `mount`, its lima.yaml
+ * as `limactl edit` leaves it rather than as playpen wrote it: one line, with a
+ * space after each colon and comma.
+ */
+async function stoppedSharing(sb: Sandbox, mount: ProjectMount): Promise<void> {
+	await madeWith(sb, mount);
+	await mkdir(join(limaHome, sb.instance), { recursive: true });
+	const mounts = [
+		{ ...mount, writable: true },
+		{ location: historyDirOf(sb), writable: true },
+	];
+	await writeFile(
+		join(limaHome, sb.instance, "lima.yaml"),
+		`{"mounts": [${mounts.map(limaSpaced).join(", ")}]}\n`,
+		"utf8",
+	);
+	exists = true;
+	status = "Stopped";
+}
+
+function limaSpaced(entry: Record<string, unknown>): string {
+	const fields = Object.entries(entry).map(
+		([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`,
+	);
+	return `{${fields.join(", ")}}`;
+}
+
+async function limaYamlOf(sb: Sandbox): Promise<string> {
+	return readFile(join(limaHome, sb.instance, "lima.yaml"), "utf8");
 }
 
 test("a new sandbox with masks shares its masking view at the project's own path, so the guest never reads a masked path", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
-	assert.deepEqual(await projectShare(sb), {
+	assert.deepEqual(await limaProjectShare(sb), {
 		location: join(shareDirOf(sb), "mount"),
 		mountPoint: sb.cwd,
 		writable: true,
@@ -367,7 +411,7 @@ test("a new sandbox with masks shares its masking view at the project's own path
 test("a new sandbox with no masks shares the project itself, at the same path", async (t) => {
 	const { sb, run } = await sandboxFor(t, NO_MASKS);
 	await run();
-	assert.deepEqual(await projectShare(sb), {
+	assert.deepEqual(await limaProjectShare(sb), {
 		location: sb.cwd,
 		writable: true,
 	});
@@ -388,10 +432,119 @@ test("a sandbox with no masks asks its network helper for no view", async (t) =>
 	assert.equal(await viewRequested(sb), undefined);
 });
 
-test("a sandbox made with no masks is offered a rebuild once its project masks a path, since its share is fixed when it is made", async (t) => {
+test("a stopped sandbox whose project gains its first mask has its share moved onto the masking view, with no rebuild", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	t.mock.method(console, "error", () => {});
 	await run();
-	await madeWithNoMasks(sb);
+	assert.deepEqual(await limaProjectShare(sb), {
+		...viewShareOf(sb),
+		writable: true,
+	});
+	assert.deepEqual(asked, []);
+});
+
+test("a stopped sandbox whose share moved onto the masking view asks its network helper for the view", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(await viewRequested(sb), {
+		project: sb.cwd,
+		masked: ["node_modules"],
+	});
+});
+
+test("a stopped sandbox whose share moves says so", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"the sandbox now shares the project through its masking view",
+		),
+		lines.join("\n"),
+	);
+});
+
+test("a stopped sandbox whose masking view cannot be prepared keeps its lima.yaml, rather than being left half-edited", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	viewUnpreparable = "cannot build the masking view: go build exited 1";
+	const before = await limaYamlOf(sb);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(run(), {
+		message: "cannot build the masking view: go build exited 1",
+	});
+	assert.equal(await limaYamlOf(sb), before);
+	assert.deepEqual(calls, [], "the sandbox was started");
+});
+
+test("a stopped sandbox whose project loses its last mask has its share moved back to the project, with no rebuild", async (t) => {
+	const { sb, run } = await sandboxFor(t, NO_MASKS);
+	await stoppedSharing(sb, viewShareOf(sb));
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(await limaProjectShare(sb), {
+		location: sb.cwd,
+		writable: true,
+	});
+	assert.deepEqual(asked, []);
+});
+
+test("a stopped sandbox whose project path is full of regex characters and a quote has its share moved onto the masking view", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH, '[a]+(b)?*.{c}|^$"');
+	await stoppedSharing(sb, { location: sb.cwd });
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(await limaProjectShare(sb), {
+		...viewShareOf(sb),
+		writable: true,
+	});
+});
+
+test("a stopped sandbox whose lima.yaml is still as playpen wrote it, compact, has its share moved onto the masking view", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	const mounts = [
+		{ location: sb.cwd, writable: true },
+		{ location: historyDirOf(sb), writable: true },
+	];
+	await writeFile(
+		join(limaHome, sb.instance, "lima.yaml"),
+		`${JSON.stringify({ mounts })}\n`,
+		"utf8",
+	);
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(await limaProjectShare(sb), {
+		...viewShareOf(sb),
+		writable: true,
+	});
+});
+
+test("a stopped sandbox whose share cannot be moved onto the masking view is not started", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	await writeFile(
+		join(limaHome, sb.instance, "lima.yaml"),
+		`{"mounts": [{"location": ${JSON.stringify(sb.cwd)}, "writable": false}]}\n`,
+		"utf8",
+	);
+	t.mock.method(console, "error", () => {});
+	await assert.rejects(
+		run(),
+		/could not share the project through its masking view, so the sandbox was not started: .* has 0 project share to move, expected 1\n {2}rebuild it: playpen remove --yes && playpen start/,
+	);
+	assert.ok(!calls.includes("start behind the gatekeeper"), calls.join("\n"));
+});
+
+test("a stopped sandbox whose template changed in more than its share is offered a rebuild", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
 	t.mock.method(console, "error", () => {});
 	await run();
 	assert.deepEqual(asked, [
@@ -402,7 +555,7 @@ test("a sandbox made with no masks is offered a rebuild once its project masks a
 test("an accepted rebuild deletes nothing when the new sandbox's view cannot be prepared, so there is still a sandbox to start", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
-	await madeWithNoMasks(sb);
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
 	answer = true;
 	viewUnpreparable = "cannot build the masking view: go build exited 1";
 	calls.length = 0;
@@ -427,9 +580,24 @@ test("a masked entry that cannot be honoured stops start, naming it and why, rat
 	assert.deepEqual(calls, [], "the sandbox was started");
 });
 
-test("a stopped masked sandbox still sharing the project itself is not booted, since its masked paths would be readable", async (t) => {
+test("a running sandbox whose project gains its first mask keeps sharing the project itself until it restarts, with no rebuild offered", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
-	await stoppedFromBeforeTheMount(sb);
+	await stoppedSharing(sb, { location: sb.cwd });
+	status = "Running";
+	t.mock.method(console, "error", () => {});
+	await run();
+	assert.deepEqual(await limaProjectShare(sb), {
+		location: sb.cwd,
+		writable: true,
+	});
+	assert.deepEqual(asked, []);
+});
+
+test("a broken masked sandbox still sharing the project itself is not booted, and its lima.yaml is left alone, since its guest may still be up", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await stoppedSharing(sb, { location: sb.cwd });
+	status = "Broken";
+	const before = await limaYamlOf(sb);
 	t.mock.method(console, "error", () => {});
 	await assert.rejects(run(), {
 		message:
@@ -437,6 +605,7 @@ test("a stopped masked sandbox still sharing the project itself is not booted, s
 			"  rebuild it: playpen remove --yes && playpen start",
 	});
 	assert.deepEqual(calls, [], "the sandbox was started");
+	assert.equal(await limaYamlOf(sb), before);
 });
 
 /** Started again while it runs, sharing the project directly though its config masks paths. */
@@ -444,7 +613,7 @@ async function runningWithDirectShare(
 	t: TestContext,
 ): Promise<{ sb: Sandbox; said: string }> {
 	const { sb, run } = await sandboxFor(t, BOTH);
-	await stoppedFromBeforeTheMount(sb);
+	await stoppedSharing(sb, { location: sb.cwd });
 	status = "Running";
 	const error = t.mock.method(console, "error", () => {});
 	await run();
@@ -454,11 +623,11 @@ async function runningWithDirectShare(
 	};
 }
 
-test("a running masked sandbox still sharing the project itself keeps running, warning that the guest can read its masked paths until it is rebuilt", async (t) => {
+test("a running masked sandbox still sharing the project itself keeps running, warning that the guest can read its masked paths until it restarts", async (t) => {
 	const { said } = await runningWithDirectShare(t);
 	assert.match(
 		said,
-		/^warning: this sandbox shares the project directly, so the guest can read its masked paths\n {2}rebuild it to share them masked: playpen remove --yes && playpen start$/m,
+		/^warning: this sandbox shares the project directly, so the guest can read its masked paths\n {2}restart it to share them masked: playpen stop && playpen start$/m,
 	);
 });
 
@@ -470,7 +639,7 @@ test("a running masked sandbox still sharing the project itself still names its 
 	});
 });
 
-test("a masked sandbox whose only mount of the view's path is read-only is taken to share the project directly", async (t) => {
+test("a stopped masked sandbox whose only mount of the view's path is read-only is taken to share the project directly, and has its share moved", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await mkdir(join(limaHome, sb.instance), { recursive: true });
 	await writeFile(
@@ -483,8 +652,15 @@ test("a masked sandbox whose only mount of the view's path is read-only is taken
 	);
 	exists = true;
 	status = "Stopped";
-	t.mock.method(console, "error", () => {});
-	await assert.rejects(run(), /shares the project directly/);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	assert.ok(
+		said.mock.calls.some(
+			(c) =>
+				c.arguments[0] ===
+				"the sandbox now shares the project through its masking view",
+		),
+	);
 });
 
 test("a running sandbox whose view masks other paths says the change takes a restart", async (t) => {

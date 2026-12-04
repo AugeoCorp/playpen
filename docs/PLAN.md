@@ -136,9 +136,11 @@ One base for now. `playpen.config.ts` does not choose an image.
 A clone inherits the base's instance config, which is Lima's _resolved_ yaml:
 `base:` consumed, `images:` filled in. Lima rejects a config that still has
 `base:`, so playpen's rendered template cannot replace it -- `start` rewrites
-only the empty `mounts` key the base leaves behind. Not `limactl edit --set`
-either: lima builds yq with env operations disabled, so the cwd cannot be passed
-as `strenv()`, and interpolating it is injectable. `guard()` markers are baked
+only the empty `mounts` key the base leaves behind, and later, on a stopped
+sandbox, the project's entry in it (section 7). Not `limactl edit --set` either:
+lima builds yq with env operations disabled, so the cwd cannot be passed as
+`strenv()`, and interpolating it is injectable. Nor its `--mount` flags, which
+put every directory at its own path in the guest. `guard()` markers are baked
 in, so provisioning stays skipped.
 
 Masks therefore cannot be a provision entry -- nothing can add one to a clone.
@@ -236,8 +238,9 @@ The rule: **the guest can only read or write a file whose current path is inside
 the project and not masked.**
 
 Masks added while a VM runs take effect at its next start, and `start` warns
-until then. A sandbox whose clone still shares the project directly is never
-booted with masks; `start` refuses and says to rebuild it, and the network
+until then. A stopped sandbox whose clone still shares the project directly has
+its share moved onto the view first; one whose share was not moved is never
+booted with masks, and `start` refuses and says to rebuild it. The network
 helper refuses again from the lima.yaml Lima boots, so a VM that stops after
 `start` looked is not booted that way either. A `masked` entry that cannot be
 honoured, one with leading or trailing whitespace included, stops `start` too,
@@ -263,6 +266,17 @@ rather than being skipped or trimmed.
       before it spawns the helper, with the `go` on PATH, into
       `<data>/share/bin/fuseview-<source hash>`. A project with no masks shares
       the project directly, as before.
+- [x] Gaining the first mask or losing the last moves the project share in a
+      stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
+      of the template a mask changes. It is the same edit that fills in a
+      clone's `mounts`, `lima.rewriteConfig`: the one entry playpen wrote,
+      matched exactly and replaced atomically, on playpen's own instances only.
+      Only a sandbox Lima reports as `Stopped` is edited; in any other state,
+      Broken included, a guest may still be up on the old share, so it is not
+      edited: a running one whose guest can read its masked paths is warned and
+      told to restart, and any other is refused. A failed move refuses the
+      start, so a masked sandbox never boots sharing the project directly.
+      Whether the view runs is read from `lima.yaml` after the move.
 - [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
 - [ ] Supervision: if `fuseview` exits or hangs, abort its connection, then stop
       the VM and say why. Until then a view that dies leaves the guest's share

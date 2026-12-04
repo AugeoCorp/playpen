@@ -123,14 +123,13 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   slow 9p share, and survives stop and start. Host and guest keep separate
   contents there: a `node_modules` built for each platform, or the guest's own
   `.env`.
-- Whether a sandbox shares a view is fixed when it is made, so a project that
-  gains its first mask or loses its last is offered a rebuild, as is every
-  sandbox masked before the view existed. The offer repeats on every start until
-  it is taken. Until then a stopped sandbox with masks does not start, since the
-  guest would read its masked paths, and one already running keeps running with
-  a warning.
+- A sandbox's project share moves onto the view when its project gains its first
+  mask, and off it when it loses its last, at the VM's next boot and with no
+  rebuild. A stopped sandbox whose share cannot be moved onto the view does not
+  start, since the guest would read its masked paths; `start` says to rebuild
+  it.
 - Masks added or changed while the VM runs take effect at its next start,
-  `playpen stop && playpen start`.
+  `playpen stop && playpen start`, and `start` warns until then.
 - A `masked` entry that cannot be honoured, such as an absolute path, one that
   leaves the project, or a glob, stops `start` with the entry and the reason,
   rather than being skipped and shared.

@@ -1,7 +1,6 @@
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { defaults, limaHome, templatesDir } from "../config.ts";
-import { writeAtomic } from "../fs.ts";
+import { defaults, templatesDir } from "../config.ts";
 import { ensureBase, findBase } from "../image/bake.ts";
 import { baseImage } from "../image/base.ts";
 import {
@@ -11,6 +10,7 @@ import {
 	serialize,
 } from "../image/render.ts";
 import * as lima from "../lima/client.ts";
+import { entryPattern } from "../lima/entry.ts";
 import { bringUp, fenceStatus, liveHelper } from "../network/fence.ts";
 import {
 	BUILTIN_ALLOW,
@@ -57,18 +57,22 @@ function templatePath(sb: Sandbox): string {
 	return join(templatesDir(), `${sb.sandbox}.yaml`);
 }
 
-function renderFor(sb: Sandbox, masks: readonly string[]) {
-	return render(baseImage, {
+function renderFor(
+	sb: Sandbox,
+	viewed: boolean,
+): { yaml: string; hash: string } {
+	const rendered = render(baseImage, {
 		...defaults,
-		mount: projectMount(sb, masks.length > 0),
+		mount: projectMount(sb, viewed),
 	});
+	return { yaml: `${serialize(rendered)}\n`, hash: rendered.contentHash };
 }
 
 /**
  * With masks, Lima shares the project's masking view, shown at the project's
- * own path, so the guest never reads a masked path. Fixed when the clone is
- * made: a sandbox that gains its first mask or loses its last differs from
- * its template, and `start` offers the rebuild.
+ * own path, so the guest never reads a masked path. A sandbox that gains its
+ * first mask or loses its last has this moved in its lima.yaml, by
+ * `moveProjectShare`, rather than being rebuilt.
  */
 function projectMount(sb: Sandbox, viewed: boolean): ProjectMount {
 	if (!viewed) return { location: sb.cwd };
@@ -219,10 +223,8 @@ interface Template {
 /** Loads the project config, so it is read once per command and reused. */
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
-	const rendered = renderFor(sb, masked);
 	return {
-		yaml: `${serialize(rendered)}\n`,
-		hash: rendered.contentHash,
+		...renderFor(sb, masked.length > 0),
 		memory,
 		masks: masked,
 		mounts,
@@ -282,18 +284,46 @@ async function giveCloneItsMounts(
 	masks: readonly string[],
 	readOnly: readonly string[],
 ): Promise<void> {
-	const path = join(limaHome(), sb.instance, "lima.yaml");
-	const yaml = await readFile(path, "utf8");
-	const found = yaml.match(NO_MOUNTS)?.length ?? 0;
-	if (found !== 1) {
+	await lima.rewriteConfig(
+		sb.instance,
+		NO_MOUNTS,
+		mountsFor(sb, masks, readOnly),
+		"empty `mounts` to fill in",
+	);
+}
+
+/**
+ * Where Lima shares the project from is the one thing a mask changes about a
+ * sandbox's template, and Lima reads it from lima.yaml only at boot. So a
+ * stopped sandbox has it moved there, keeping its disk. In any other state,
+ * Broken included, a guest may still be up on the share it booted with, so the
+ * file is left alone until a restart, which `checkMasksInView` asks for.
+ * A failed move refuses the start, so a masked sandbox never boots sharing
+ * the project directly.
+ */
+async function moveProjectShare(
+	sb: Sandbox,
+	instance: lima.Instance,
+	masks: readonly string[],
+): Promise<void> {
+	const viewed = masks.length > 0;
+	if ((await sharesView(sb)) === viewed || !lima.isStopped(instance)) return;
+	const where = viewed ? "through its masking view" : "directly";
+	try {
+		await lima.rewriteConfig(
+			sb.instance,
+			entryPattern(projectShare(sb, !viewed)),
+			JSON.stringify(projectShare(sb, viewed)),
+			"project share to move",
+		);
+	} catch (err) {
+		const reason = err instanceof Error ? err.message : String(err);
 		throw new Error(
-			`cloned ${path} has ${found} empty \`mounts\` to fill in, expected 1`,
+			`could not share the project ${where}, so the sandbox was not started: ${reason}\n` +
+				`  rebuild it: playpen remove --yes && playpen start`,
 		);
 	}
-	await writeAtomic(
-		path,
-		yaml.replace(NO_MOUNTS, () => mountsFor(sb, masks, readOnly)),
-	);
+	console.error(`the sandbox now shares the project ${where}`);
 }
 
 const GIB = 2 ** 30;
@@ -338,10 +368,12 @@ async function applyMasks(
 }
 
 /**
- * A sandbox whose rebuild was declined still shares the project itself, so it
- * is not booted: the guest would read its masked paths. One already running
- * keeps going, as does one whose view masks other paths, since the view's
- * masks are fixed while it runs; both take the config at their next start.
+ * Runs after `moveProjectShare`, so a stopped sandbox has had its share moved
+ * onto the view. One that still shares the project itself, with masks, is not
+ * booted: the guest would read its masked paths. One already running keeps
+ * going, since it keeps the share it booted with until it restarts, as does
+ * one whose view masks other paths, since the view's masks are fixed while it
+ * runs; both take the config at their next start.
  */
 async function checkMasksInView(
 	sb: Sandbox,
@@ -360,7 +392,7 @@ async function checkMasksInView(
 			`warning: this sandbox shares the project directly, so the guest can read its masked paths`,
 		);
 		console.error(
-			`  rebuild it to share them masked: playpen remove --yes && playpen start`,
+			`  restart it to share them masked: playpen stop && playpen start`,
 		);
 		return;
 	}
@@ -388,7 +420,16 @@ async function changedTemplate(
 		return null;
 	}
 	if (current.yaml === previous) return null;
+	if (differsOnlyInShare(sb, current, previous)) return null;
 	return `the image or ${CONFIG_FILE} changed since this sandbox was created.`;
+}
+
+function differsOnlyInShare(
+	sb: Sandbox,
+	current: Template,
+	previous: string,
+): boolean {
+	return renderFor(sb, current.masks.length === 0).yaml === previous;
 }
 
 /**
@@ -443,8 +484,9 @@ async function historyOnVmDisk(sb: Sandbox): Promise<boolean> {
 }
 
 /**
- * Whether Lima shares the masking view as the project, from what it was given
- * when the clone was made. That, not the config, decides whether a view runs.
+ * Whether Lima shares the masking view as the project, from the clone's
+ * lima.yaml, where `moveProjectShare` keeps it. That, not the config, decides
+ * whether a view runs.
  */
 async function sharesView(sb: Sandbox): Promise<boolean> {
 	const yaml = await lima.readConfig(sb.instance);
@@ -500,10 +542,9 @@ export interface Running {
  */
 async function startFenced(sb: Sandbox, template: Template): Promise<void> {
 	const { allow, mode, ports, secrets } = template.network;
-	if (await sharesView(sb)) await prepareView();
 	await writeViewRequest(
 		sb.sandbox,
-		template.masks.length > 0
+		(await sharesView(sb)) || template.masks.length > 0
 			? { project: sb.cwd, masked: template.masks }
 			: undefined,
 	);
@@ -587,6 +628,10 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			// Before the share moves, so a view that cannot be built leaves the
+			// instance as it was rather than half-edited.
+			if (template.masks.length > 0) await prepareView();
+			await moveProjectShare(sb, existing, template.masks);
 			await checkMasksInView(sb, existing, template.masks);
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
 			await applyMemory(existing, template.memory);
