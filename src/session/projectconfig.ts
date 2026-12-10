@@ -286,6 +286,12 @@ const portForwards = z
 const SECRET_ENV = "must be an environment variable name like GH_TOKEN";
 
 /**
+ * Read by playpen itself, which deletes each secret's variable from its own
+ * environment at `start`.
+ */
+const OWN_VARIABLES = ["PATH", "HOME", "XDG_DATA_HOME", "LIMA_HOME"];
+
+/**
  * A secret is injected into an HTTP header for a named host, so an address or a
  * port has nothing to match. `parseSecretHost` in network/policy.ts decides,
  * because policy.json is read back through it.
@@ -305,7 +311,11 @@ const secretEntry = z.strictObject(
 	{
 		env: z
 			.string({ error: SECRET_ENV })
-			.refine(isEnvName, { error: SECRET_ENV }),
+			.refine(isEnvName, { error: SECRET_ENV })
+			.refine((name) => !OWN_VARIABLES.includes(name), {
+				error: (issue) =>
+					`is ${String(issue.input)}, which playpen itself uses, so it cannot be a secret`,
+			}),
 		hosts: z
 			.array(secretHost, { error: "must be an array of hostnames" })
 			.min(1, { error: "must name at least one host" }),

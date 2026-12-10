@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import * as limaReal from "../lima/client.ts";
 import { type View, viewPaths, writeViewRequest } from "../share/view.ts";
@@ -269,6 +270,22 @@ describe("helper", () => {
 		beforeEach(async () => {
 			await writePolicy(SANDBOX, NOTHING_ALLOWED);
 			await writeViewRequest(SANDBOX, REQUEST);
+		});
+
+		// What `spawnHelper` writes for a project with no secrets.
+		const savedStdin = process.stdin;
+		beforeEach(() => {
+			Object.defineProperty(process, "stdin", {
+				value: Readable.from(["[]"]),
+				configurable: true,
+			});
+		});
+
+		afterEach(() => {
+			Object.defineProperty(process, "stdin", {
+				value: savedStdin,
+				configurable: true,
+			});
 		});
 
 		describe("when masks are asked for and the clone shares the project itself", () => {
