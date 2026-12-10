@@ -1,6 +1,6 @@
 module github.com/AugeoCorp/playpen/filter
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/hanwen/go-fuse/v2 v2.12.1
