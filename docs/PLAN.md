@@ -17,8 +17,8 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | `image build`, base image + clone                                  | done, verified on host |
 | `completion bash\|zsh`, generated from the citty command tree      | done; zsh unverified   |
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
-| per-install CA in `<dataDir>/ca/`, trusted by the base image       | curl verified in a VM  |
-| `network.secrets` values swapped in by the gatekeeper              | curl verified in a VM  |
+| per-install CA in `<dataDir>/ca/`, trusted by the base image       | done, verified on a VM |
+| `network.secrets` values swapped in by the gatekeeper              | done, verified on a VM |
 | masks the guest cannot read: FUSE view in `filter/`                | wired and supervised   |
 
 ## Known problems
@@ -30,7 +30,13 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
   use, so the first `start` or `image build` after it lands mints the CA and
   finds no matching base: every existing sandbox is offered a rebuild, and the
   base is rebaked. Deleting `<dataDir>/ca/` does the same again. A booted
-  guest's curl trusts the CA; Node and Python requests are unverified.
+  guest's curl, Node, Python (urllib and requests), gh, git and npm all accept
+  the interceptor's certificates; that was run on Linux without KVM, not on
+  macOS.
+- A secret read from a project's `.env` or `.env.local` that is not `masked` is
+  in the mount, so the guest can read the value there and the placeholder
+  protects nothing for it; one from `.env` can be overridden by a `.env.local`
+  the guest writes unless that is masked too. `start` warns of either.
 - A secret's host gets no protocol upgrades: the interceptor relays HTTP/1.1
   requests only, so a WebSocket that carries the placeholder does not open
   (`docs/NETWORK.md`, "Secrets").
