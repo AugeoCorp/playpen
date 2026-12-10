@@ -62,17 +62,39 @@ test("rejects empty entries and the project itself", () => {
 	assert.equal(r.rejected.length, 4);
 });
 
+test("rejects leading or trailing whitespace rather than trimming it, since it is part of the name it masks", () => {
+	const r = validateMasks(["secret ", " .env", "\tsecrets\n", "node_modules"]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, ["secret ", " .env", "\tsecrets\n"]);
+});
+
 test("rejects non-strings rather than coercing them", () => {
 	const r = validateMasks([42, null, "node_modules"]);
 	assert.deepEqual(r.masked, ["node_modules"]);
 	assert.deepEqual(r.rejected, ["42", "null"]);
 });
 
-test("strips trailing slashes and dot segments", () => {
-	assert.deepEqual(validateMasks(["target/", "./dist"]).masked, [
-		"target",
-		"dist",
+test("rejects an entry not in normal form rather than cleaning it", () => {
+	const r = validateMasks([
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target//",
+		"node_modules",
 	]);
+	assert.deepEqual(r.masked, ["node_modules"]);
+	assert.deepEqual(r.rejected, [
+		"./.env",
+		"config/../.env",
+		"config//.env",
+		"target//",
+	]);
+});
+
+test("keeps a directory named with one trailing slash, as the path without it", () => {
+	const r = validateMasks(["node_modules/", "packages/web/node_modules/"]);
+	assert.deepEqual(r.masked, ["node_modules", "packages/web/node_modules"]);
+	assert.deepEqual(r.rejected, []);
 });
 
 test("absent config yields no masks", async (t) => {
@@ -447,6 +469,41 @@ test("reports a non-array network.allow instead of throwing", async (t) => {
 	const r = await loadProjectConfig(dir);
 	assert.match(r.error ?? "", /`network\.allow` must be an array/);
 	assert.deepEqual(r.network.allow, []);
+});
+
+test("a project's memory is loaded as a number of GiB", async (t) => {
+	const dir = await project(t, {
+		"playpen.config.js": "export default { memory: 16 };",
+	});
+	assert.equal((await loadProjectConfig(dir)).memory, 16);
+});
+
+test("a project that names no memory loads with none", async (t) => {
+	const dir = await project(t, {
+		"playpen.config.js": 'export default { masked: ["node_modules"] };',
+	});
+	assert.equal((await loadProjectConfig(dir)).memory, undefined);
+});
+
+test("a memory that is not a whole number of GiB above zero is an error, not a silent fall back to the default", async (t) => {
+	const written = ['"16GiB"', "1.5", "0", "-8"];
+	const loaded = await Promise.all(
+		written.map(async (memory) =>
+			loadProjectConfig(
+				await project(t, {
+					"playpen.config.js": `export default { memory: ${memory} };`,
+				}),
+			),
+		),
+	);
+	loaded.forEach((r, index) => {
+		assert.match(
+			r.error ?? "",
+			/`memory` must be a whole number of GiB, like 16/,
+			`memory: ${written[index]} was accepted`,
+		);
+		assert.equal(r.memory, undefined);
+	});
 });
 
 test("an unknown mode is an error, not a silent fall back to enforcing", async (t) => {

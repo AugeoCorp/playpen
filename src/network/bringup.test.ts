@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn as spawnReal } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fsReal from "node:fs/promises";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
@@ -9,6 +8,7 @@ import { PassThrough } from "node:stream";
 import { text } from "node:stream/consumers";
 import { mock, type TestContext, test } from "node:test";
 import { owner, self } from "../session/proc.ts";
+import { fakeQemu } from "../testing/fakeqemu.ts";
 import type { Policy, SecretGrant } from "./policy.ts";
 
 const SANDBOX = "api-abc123";
@@ -124,18 +124,12 @@ async function earlierHelper(fields: {
  * ready with the policy `bringUp` has just written.
  */
 async function earlierHelperBringsTheVmUp(t: TestContext): Promise<void> {
-	const qemu: ChildProcess = spawnReal(
-		process.execPath,
-		["-e", "setInterval(() => {}, 60_000)"],
-		{ argv0: "qemu-system-x86_64", stdio: "ignore" },
-	);
-	t.after(() => qemu.kill("SIGKILL"));
-	const pid = qemu.pid;
-	assert.ok(pid, "could not start the stand-in qemu");
-	fenced.add(pid);
 	const dir = join(process.env.LIMA_HOME ?? "", INSTANCE);
 	await mkdir(dir, { recursive: true });
-	await writeFile(join(dir, "qemu.pid"), `${pid}\n`);
+	const pidFile = join(await fsReal.realpath(dir), "qemu.pid");
+	const { pid } = await fakeQemu(t, pidFile);
+	fenced.add(pid);
+	await writeFile(pidFile, `${pid}\n`);
 	await earlierHelper({
 		ready: true,
 		policy: await fence.policyStamp(SANDBOX),

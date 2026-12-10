@@ -2,9 +2,10 @@
 
 Per-project [Lima](https://lima-vm.io) VMs for running coding agents without
 handing them your host filesystem. The project directory is mounted read-write
-at the same path inside the guest, and the sandbox's own Claude history
-directory at `~/.claude/projects`. Nothing else of yours is, unless the project
-config asks for a directory read-only and you approve it.
+at the same path inside the guest, minus the paths the project config masks, and
+the sandbox's own Claude history directory at `~/.claude/projects`. Nothing else
+of yours is, unless the project config asks for a directory read-only and you
+approve it.
 
 ```
 cd ~/projects/api
@@ -19,6 +20,12 @@ playpen claude
 - [bubblewrap](https://github.com/containers/bubblewrap) and
   [socat](http://www.dest-unreach.org/socat/), for the network fence
   (`brew install socat` on a Homebrew host)
+- For a project with `masked`: FUSE (`/dev/fuse`, and `fusermount3` from fuse3).
+  On linux/amd64, playpen downloads the masking view CI built from `filter/` on
+  `main`, and checks it against the release's `SHA256SUMS`. Elsewhere, or on a
+  branch whose `FUSEVIEW_VERSION` is not released yet, it builds the view on
+  first use with Go 1.21 or newer, which fetches the Go version `filter/go.mod`
+  names
 
 `playpen doctor` checks all of it.
 
@@ -84,16 +91,54 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 
 | Key       | Type                                                                                                                                                   | Effect                                                                                                                              |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `masked`  | `string[]`                                                                                                                                             | Project-relative dirs given guest-local storage, not 9p                                                                             |
+| `memory`  | `number`                                                                                                                                               | The sandbox's memory in GiB. Default 8.                                                                                             |
+| `masked`  | `string[]`                                                                                                                                             | Project-relative paths the guest never reads, guarded by path, not content; it gets its own writable copy at each                   |
 | `mounts`  | `string[]`                                                                                                                                             | Host dirs mounted read-only at the same path in the guest, each approved separately                                                 |
 | `setup`   | `string[]`                                                                                                                                             | Shell commands run in the guest, after masks, in order                                                                              |
 | `network` | `{ allow?: string[]; mode?: "enforce" \| "log"; ports?: (number \| { host: number; guest: number })[]; secrets?: { env: string; hosts: string[] }[] }` | Hosts this project may reach, on top of the ones playpen ships, host ports it sees at its own `localhost`, and credentials it names |
 
-- `masked` gives host and guest their own copy of a path: the 9p share is slow,
-  and the two often need different contents there — native modules and toolchain
-  builds are per-platform, and the environments drift.
-- Masked is not hidden. The host copy stays mounted underneath and the guest has
-  root. Keep secrets outside the project.
+- `memory` is a whole number of GiB, `16` for 16 GiB. An existing sandbox takes
+  a new value the next time its VM boots, with nothing rebuilt; one that is
+  running says so and waits for `playpen stop && playpen start`. Taking the key
+  out leaves the memory where it was. A value that is not a whole number above
+  zero stops the config loading rather than being skipped.
+- `masked` paths are simply not in the mount. The rule: the guest can only read
+  or write a file whose current path is inside the project and not masked. The
+  project reaches the guest through a view, run on the host, in which each
+  masked path is an empty, read-only placeholder: a file if the host has a file
+  there when the VM starts, a directory otherwise. Create a masked file on the
+  host before starting. What the rule means:
+  - Hard links keep their names: after `ln .env x` on the host the guest reads
+    and writes `x`.
+  - Symlinked folders above an entry aren't followed, so list the real path.
+  - Masking a symlink hides only the link: list the target too.
+  - A deleted file follows its last name; if that was masked it stays
+    unreadable.
+  - A file the guest holds open can't be read or written where it now lives
+    after the host moves it onto a masked path or out of the project. The
+    guest's own kernel may still serve its cached copy of the old contents, and
+    the guest's writes never reach the host.
+  - The guest can never read a masked path. A guest write, truncate or attribute
+    change that races the host renaming that same file onto a masked path can
+    land; the guest still can't read it back.
+- Over each placeholder the guest binds its own writable copy, a file or a
+  directory to match. It starts empty, lives on the VM's disk rather than the
+  slow 9p share, and survives stop and start. Host and guest keep separate
+  contents there: a `node_modules` built for each platform, or the guest's own
+  `.env`.
+- A sandbox's project share moves onto the view when its project gains its first
+  mask, and off it when it loses its last, at the VM's next boot and with no
+  rebuild. A stopped sandbox whose share cannot be moved onto the view does not
+  start, since the guest would read its masked paths; `start` says to rebuild
+  it.
+- Masks added or changed while the VM runs take effect at its next start,
+  `playpen stop && playpen start`, and `start` warns until then.
+- If the view exits or stops responding, playpen force-stops the VM, since the
+  guest has no project without it, and says why when the session's shell returns
+  and again at the next `start`.
+- A `masked` entry that cannot be honoured, such as an absolute path, one that
+  leaves the project, or a glob, stops `start` with the entry and the reason,
+  rather than being skipped and shared.
 - `mounts` entries are absolute, `~/`-relative, or relative to the project, so a
   sibling checkout is `../shared-lib`. The guest can write the config, so an
   entry is only a request: `start` asks before mounting each new path, and
@@ -152,8 +197,21 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
 - playpen prints the file and asks before executing it, again whenever it or
   anything it imports changes. Approvals live outside the project, so a sandbox
   cannot approve its own edits.
-- No terminal, no approval: the file is not executed, and you get neither masks
-  nor setup.
+- A file you approved before is shown whole, with the lines that changed marked
+  `-` as you approved them and `+` as they are now. The approved copy is kept
+  outside the project. Every line of a new file is marked `+`, and so is every
+  line of a changed file whose approved copy is missing, does not match the
+  approval, or is too long to compare. A change to only line endings is named.
+- The prompt shows control characters, format characters such as bidi overrides,
+  and characters that draw as nothing as escapes like `\u{1b}`, and says when it
+  has. It starts a new line wherever JavaScript ends one. An emoji written with
+  U+FE0F is escaped too, since U+FE0F draws as nothing. Look-alike letters from
+  other scripts, such as a Cyrillic `а`, are not caught. Nor are right-to-left
+  letters such as Hebrew or Arabic: a bidi-aware terminal can reorder text
+  around them.
+- A config that is not approved, or fails to load, refuses the start: no
+  terminal to ask on, a "no" at the prompt and a broken file all stop it. An
+  approved config that is deleted is asked about like any other change.
 
 Reasoning in `docs/spec.md`.
 

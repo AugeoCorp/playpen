@@ -1,6 +1,6 @@
 # Plan
 
-Updated 2026-10-21. Design and reasoning are in `spec.md`; constraints that must
+Updated 2026-12-03. Design and reasoning are in `spec.md`; constraints that must
 not be inverted are in `AGENTS.md`. The network fence's mechanism is in
 `docs/NETWORK.md`. Update this when status changes.
 
@@ -19,6 +19,7 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
 | network fence (mechanism in `docs/NETWORK.md`)                     | done, see below        |
 | per-install CA in `<dataDir>/ca/`, trusted by the base image       | unit-tested; no VM yet |
 | `network.secrets` values read at `start` and held by the helper    | unit-tested; no VM yet |
+| masks the guest cannot read: FUSE view in `filter/`                | wired and supervised   |
 
 ## Known problems
 
@@ -67,11 +68,12 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
   write it; virtiofs has no such option, and switching `mountType` would make
   the flag the guest's to lift. Mounts are written into a clone once, so a
   changed list is compared against the session record and offered as a rebuild.
-  Verified 2026-10-21 on Lima 2.2.0, Ubuntu 24.04 guest, in a container without
-  KVM: the mount list playpen builds reached QEMU with `readonly=on`, the guest
-  read the share, and neither the guest user nor root could write it, even after
-  `mount -o remount,rw`. The approval prompt, the rebuild offer and
-  `playpen start` itself were not run against that VM; they are unit-tested.
+  Verified 2026-10-21 with `playpen start` on Lima 2.2.0, in a container without
+  KVM: the approval prompts, a `~/.ssh` symlink refused, the clone's `lima.yaml`
+  and QEMU's `readonly=on`, the session record, and the rebuild offer when the
+  list changed. In the guest, root could neither write, delete, rename, link,
+  `chmod`, `chown` nor set times in the share, even after `mount -o remount,rw`,
+  and the host copy was unchanged.
 - `setup` in `playpen.config.ts` runs project-declared commands in the guest on
   create and rebuild, with `playpen setup` to re-run. Config parsing and the
   guest ordering are unit-tested; the actual run needs a host with `limactl`.
@@ -142,9 +144,11 @@ One base for now. `playpen.config.ts` does not choose an image.
 A clone inherits the base's instance config, which is Lima's _resolved_ yaml:
 `base:` consumed, `images:` filled in. Lima rejects a config that still has
 `base:`, so playpen's rendered template cannot replace it -- `start` rewrites
-only the empty `mounts` key the base leaves behind. Not `limactl edit --set`
-either: lima builds yq with env operations disabled, so the cwd cannot be passed
-as `strenv()`, and interpolating it is injectable. `guard()` markers are baked
+only the empty `mounts` key the base leaves behind, and later, on a stopped
+sandbox, the project's entry in it (section 7). Not `limactl edit --set` either:
+lima builds yq with env operations disabled, so the cwd cannot be passed as
+`strenv()`, and interpolating it is injectable. Nor its `--mount` flags, which
+put every directory at its own path in the guest. `guard()` markers are baked
 in, so provisioning stays skipped.
 
 Masks therefore cannot be a provision entry -- nothing can add one to a clone.
@@ -152,8 +156,10 @@ They run from the host over `limactl shell` after every start, which they had to
 do anyway since a bind does not survive a reboot. Changing `masked` now takes
 effect on the next `start` without a rebuild.
 
-Consequence: cpus, memory, disk and mountType come from the base, so they cannot
-yet vary per sandbox. They are global defaults today.
+Consequence: cpus, disk and mountType come from the base, so they cannot yet
+vary per sandbox. They are global defaults today. Memory is the exception:
+`limactl edit --memory` sets it on a stopped sandbox, new or existing, from
+`memory` in `playpen.config.ts`, with no rebuild.
 
 - [x] `image build`, with `--force` for a fresh dated bake
 - [x] base naming, lookup by hash, newest wins
@@ -228,6 +234,95 @@ In progress on this branch, by another agent: `playpen list` gains a `NET`
 column and `playpen doctor` checks for `bwrap` and `socat`. Lands with this
 branch.
 
+### 7. Masks the guest cannot read
+
+Lima's 9p share is served from a FUSE view of the project, mounted on the host
+as the user, in which every masked path is an empty, read-only placeholder
+whatever the host does to the file behind it. The view stays live and
+read-write, and `.env` stays a normal file on the host. The guest-side bind
+still goes over each placeholder, so the guest has a writable copy of its own.
+
+The rule: **the guest can only read or write a file whose current path is inside
+the project and not masked.**
+
+Masks added while a VM runs take effect at its next start, and `start` warns
+until then. A stopped sandbox whose clone still shares the project directly has
+its share moved onto the view first; one whose share was not moved is never
+booted with masks, and `start` refuses and says to rebuild it. The network
+helper refuses again from the lima.yaml Lima boots, so a VM that stops after
+`start` looked is not booted that way either. A `masked` entry that cannot be
+honoured, one with leading or trailing whitespace included, stops `start` too,
+rather than being skipped or trimmed.
+
+- [x] `filter/`, its own Go module: `mask/` holds the rules and no OS code, so a
+      macOS backend can reuse it; `cmd/fuseview` is the Linux view. It checks
+      the rule on every lookup, listing, link read and attribute read or change,
+      and before and after every read and write, even through a handle the guest
+      already holds. It resolves every host path with `openat2` beneath the
+      project and through no symlink, keys nodes by the path the guest walked,
+      refuses the guest creating at a masked path, and refuses renaming,
+      linking, symlinking or removing at, under or above one. It answers statfs
+      for placeholders (zeros crash qemu's 9p server). Host-side `go test`
+      mounts it.
+- [x] `start` shares the view instead of the project, at the project's path in
+      the guest. `src/share/` is the seam: `platform.ts` picks the Linux view
+      (`fuseview.ts`) or a macOS stub that refuses to start with masks. The
+      network helper mounts the view before the VM boots, adopts it on a
+      reattach, and stops it once the VM is gone; `start` names the masks in
+      `share.json` whenever the project has any, as it asks for a policy in
+      `policy.json`. `start` fetches or builds `fuseview` on first use, before
+      it spawns the helper, into `<data>/share/bin/fuseview-v<N>`; only a start
+      that boots the VM gets it, before it stops or edits anything, and one that
+      attaches to a VM running on its view gets nothing. The view's record holds
+      the `FUSEVIEW_VERSION` it runs; a start that attaches to a VM whose view
+      is another version warns and attaches. A record from before versions were
+      kept reads as no view, so such a start says nothing of it. A project with
+      no masks shares the project directly, as before.
+- [x] Gaining the first mask or losing the last moves the project share in a
+      stopped sandbox's `lima.yaml`, with no rebuild: the share is the only part
+      of the template a mask changes. It is the same edit that fills in a
+      clone's `mounts`, `lima.rewriteConfig`: the one entry playpen wrote,
+      matched exactly and replaced atomically, on playpen's own instances only.
+      Only a sandbox Lima reports as `Stopped` is edited; in any other state,
+      Broken included, a guest may still be up on the old share, so it is not
+      edited: a running one whose guest can read its masked paths is warned and
+      told to restart, and any other is refused. A failed move refuses the
+      start, so a masked sandbox never boots sharing the project directly.
+      Whether the view runs is read from `lima.yaml` after the move.
+- [x] README: Requirements gains fuse3 and Go, and `masked` states the rule.
+- [x] The helper and the inside half tell whether the VM runs from `qemu.pid`
+      and /proc, matching qemu's `-pidfile` to the instance, never from
+      `limactl list`, which stats every mount's location, so a dead view reads
+      there as stopped and a hung one blocks; the inside half reads the ssh port
+      from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
+      pid recycled to another instance's qemu is not taken for this one.
+- [x] Supervision: see `docs/NETWORK.md`.
+- [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
+      host needs no Go: how it is named, fetched, checked and published is in
+      `src/share/build.ts` and `.github/workflows/fuseview.yml`. A branch that
+      bumps the version builds it locally until `main` releases it; after
+      editing `filter/` again on that branch, delete the local build to rebuild
+      it. We trust this repo's releases, which means Actions and anyone with
+      write access: the checksum catches a corrupted download, not a compromised
+      repo.
+- [ ] A linux/arm64 release.
+
+What the rule means:
+
+- Hard links keep their names: after `ln .env x` on the host the guest reads and
+  writes `x`.
+- Symlinked folders above an entry aren't followed, so list the real path.
+- Masking a symlink hides only the link: list the target too.
+- A deleted file follows its last name; if that was masked it stays unreadable.
+- A file the guest holds open can't be read or written where it now lives after
+  the host moves it onto a masked path or out of the project. The guest's own
+  kernel may still serve its cached copy of the old contents, and the guest's
+  writes never reach the host.
+- The guest can never read a masked path. A guest write, truncate or attribute
+  change that races the host renaming that same file onto a masked path can
+  land; the guest still can't read it back.
+- A placeholder's type is the host entry's when the view mounts.
+
 ## Tests
 
 ```
@@ -237,3 +332,13 @@ npm test
 
 Inside a sandbox, compile out first:
 `npx tsc --noEmit false --rewriteRelativeImportExtensions --outDir <dir>`.
+
+The masking view, from `filter/`:
+
+```
+go vet ./...
+go test ./...
+```
+
+The view's tests mount FUSE and skip, saying why, without `fusermount3` or a
+`/dev/fuse` the user can open.
