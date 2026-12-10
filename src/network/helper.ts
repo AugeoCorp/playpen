@@ -4,7 +4,19 @@ import { text } from "node:stream/consumers";
 import { exists, readAppended, sizeOrZero, writeAtomic } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { self } from "../session/proc.ts";
-import { attach, capture } from "../sh.ts";
+import { attach } from "../sh.ts";
+import { liveView, startView } from "../share/platform.ts";
+import {
+	abandonView,
+	readViewRequest,
+	sharesViewAsProject,
+	VIEW_PROBE_TIMEOUT_MS,
+	VIEW_STOP_REASONS,
+	type View,
+	type ViewFailure,
+	type ViewRequest,
+	writeStopReason,
+} from "../share/view.ts";
 import { sleep } from "../time.ts";
 import {
 	cliPath,
@@ -17,6 +29,7 @@ import {
 	liveHelper,
 	parseHeldSecrets,
 	policyStamp,
+	qemuRunning,
 	readPolicy,
 	removeSocket,
 	writeHelper,
@@ -50,8 +63,8 @@ import {
  * failure to boot can be read afterwards.
  */
 
-/** Cheap: a `limactl list` is a status file read, not a call into the guest. */
-const POLL_MS = 3_000;
+/** Cheap: a pid file and /proc read, not a call into Lima or the guest. */
+export const POLL_MS = 3_000;
 
 const GUEST_PROXY_PORT = 1080;
 
@@ -66,21 +79,8 @@ function say(text: string): void {
 	console.error(`[${new Date().toISOString()}] ${text}`);
 }
 
-/**
- * A limactl that cannot answer is read as "gone" rather than retried: the
- * consequence is that the gatekeeper shuts down and the sandbox loses egress
- * until the next `playpen start`, which is the direction to fail in.
- */
-async function vmRunning(instance: string): Promise<boolean> {
-	try {
-		return lima.isRunning(await lima.get(instance));
-	} catch {
-		return false;
-	}
-}
-
 async function waitWhileRunning(instance: string): Promise<void> {
-	while (await vmRunning(instance)) await sleep(POLL_MS);
+	while (await qemuRunning(instance)) await sleep(POLL_MS);
 }
 
 /**
@@ -106,9 +106,9 @@ async function reloadPolicy(sandbox: string): Promise<Policy> {
 /**
  * Waits for the VM to go away, keeping the gatekeeper's policy in step with
  * the file `playpen start` writes -- which is how a sandbox that is already up
- * picks up a tightened allow list. `stamp` is the file the current policy
- * came from; `swap` is told the new stamp with the policy so it can report
- * what is now applied.
+ * picks up a tightened allow list. `stamp` is the file the current policy came
+ * from; `swap` is told the new stamp with the policy so it can report what is
+ * now applied.
  */
 async function serveWhileRunning(
 	sandbox: string,
@@ -116,8 +116,9 @@ async function serveWhileRunning(
 	stamp: string,
 	swap: (policy: Policy, stamp: string) => Promise<void>,
 ): Promise<void> {
-	while (await vmRunning(instance)) {
+	for (;;) {
 		await sleep(POLL_MS);
+		if (!(await qemuRunning(instance))) return;
 		const now = await policyStamp(sandbox);
 		if (now === stamp) continue;
 		stamp = now;
@@ -171,6 +172,7 @@ export async function runHelper(
 	// from the stamp and is reloaded, rather than read once and taken as old.
 	const stamp = await policyStamp(sandbox);
 	let policy = await readPolicy(sandbox);
+	const request = await readViewRequest(sandbox);
 
 	const running = await liveHelper(sandbox);
 	if (running !== null) {
@@ -191,6 +193,21 @@ export async function runHelper(
 	// the fix is `playpen stop` followed by `playpen start`.
 	const reattach = state !== "stopped";
 	if (reattach) say(`${instance} is already fenced; reattaching`);
+
+	let view: View | undefined;
+	try {
+		view = await viewForBoot(sandbox, instance, request, reattach);
+	} catch (err) {
+		say(err instanceof Error ? err.message : String(err));
+		return 1;
+	}
+	const unsupervise =
+		view === undefined
+			? undefined
+			: superviseView(sandbox, view, {
+					running: () => qemuRunning(instance),
+					stop: () => lima.stop(instance, true),
+				});
 
 	const logFrom = await sizeOrZero(paths.gatekeeperLog);
 	const gatekeeper = await startGatekeeper({
@@ -243,6 +260,7 @@ export async function runHelper(
 	const teardown = async (vmGone: boolean): Promise<void> => {
 		if (stopping) return;
 		stopping = true;
+		unsupervise?.();
 		await gatekeeper.close().catch(() => {});
 		relay.kill("SIGKILL");
 		await removeSocket(paths.egress);
@@ -252,6 +270,7 @@ export async function runHelper(
 		if (vmGone) {
 			await killFenceLeftovers(sandbox);
 			await removeSocket(paths.control);
+			await view?.stop();
 		}
 		await unlink(paths.helper).catch(() => {});
 	};
@@ -264,6 +283,7 @@ export async function runHelper(
 	if (inside !== null && !(await insideCameUp(inside, paths))) {
 		say(`${instance} did not come up inside the fence`);
 		await teardown(false);
+		await view?.stop();
 		return 1;
 	}
 
@@ -301,6 +321,151 @@ export async function runHelper(
 	say(`${instance} is no longer running; shutting the fence down`);
 	await teardown(true);
 	return 0;
+}
+
+/**
+ * Mounted before the VM boots, since qemu shares whatever is at the mountpoint
+ * when it starts. A reattach adopts the view the VM booted with: qemu holds
+ * that mount, so a new one at the same place would never reach the guest. A
+ * fresh boot first stops any view a killed helper left running, whose masks
+ * may since have changed.
+ *
+ * The last check before Lima boots, from the lima.yaml it boots from: a
+ * project with masks whose clone does not share the view is never booted,
+ * since the guest would read its masked paths. A VM already running that way
+ * is reattached to without a view; `start` warns about it.
+ */
+export async function viewForBoot(
+	sandbox: string,
+	instance: string,
+	request: ViewRequest | undefined,
+	reattach: boolean,
+): Promise<View | undefined> {
+	if (request === undefined) return undefined;
+	const limaYaml = await lima.readConfig(instance);
+	if (
+		limaYaml === undefined ||
+		!sharesViewAsProject(limaYaml, sandbox, request.project)
+	) {
+		if (reattach) return undefined;
+		throw new Error(
+			`${instance} shares the project directly, so its masked paths would be readable\n` +
+				"  rebuild it: playpen remove --yes && playpen start",
+		);
+	}
+	const running = await liveView(sandbox);
+	if (reattach) {
+		if (running === undefined) {
+			throw new Error(
+				"the masking view this VM was started with is gone, so the guest has no project\n" +
+					"  restart it: playpen stop && playpen start",
+			);
+		}
+		say(`reattached to the masking view at ${running.path}`);
+		return running;
+	}
+	await running?.stop();
+	const view = await startView(sandbox, request.project, request.masked);
+	say(`masking view mounted at ${view.path}`);
+	return view;
+}
+
+/** What the view's supervisor needs of the VM it serves. */
+export interface SupervisedVm {
+	running(): Promise<boolean>;
+	stop(): Promise<void>;
+}
+
+/**
+ * Checks on the view every poll while the VM is up, on a timer of its own from
+ * the moment the view is mounted or adopted, so no guest command the helper
+ * is waiting on can hold it back. Returns the function that ends it, which
+ * comes before the view is stopped on purpose.
+ */
+export function superviseView(
+	sandbox: string,
+	view: View,
+	vm: SupervisedVm,
+): () => void {
+	const check = viewCheck(sandbox, view, vm.stop);
+	let ended = false;
+	let timer: NodeJS.Timeout | undefined;
+	async function pass(): Promise<void> {
+		try {
+			// Checked just before the view: a view that goes because the VM was
+			// stopped is not a failure to report.
+			if (await vm.running()) await check();
+		} catch (err) {
+			say(`warning: could not check on the masking view: ${err}`);
+		}
+		if (!ended) timer = setTimeout(() => void pass(), POLL_MS);
+	}
+	timer = setTimeout(() => void pass(), POLL_MS);
+	return () => {
+		ended = true;
+		clearTimeout(timer);
+	};
+}
+
+/**
+ * One pass of the supervisor. A view that has exited or hung leaves the guest
+ * without its project, so the VM is stopped and the reason left for the next
+ * session to say. The supervisor runs a pass only while qemu runs, so the
+ * reason is true. What fails of taking the view down or stopping the VM is
+ * tried again on the next pass.
+ *
+ * One probe runs at a time: a hung one never returns, and the view counts as
+ * hung once it has run for `VIEW_PROBE_TIMEOUT_MS` by the monotonic clock,
+ * which a step in the host's time does not move.
+ */
+export function viewCheck(
+	sandbox: string,
+	view: View,
+	stopVm: () => Promise<void>,
+): () => Promise<void> {
+	let probingSince: number | undefined;
+	let failure: ViewFailure | undefined;
+	let abandoned = false;
+
+	async function failed(): Promise<ViewFailure | undefined> {
+		if (!(await view.alive())) return "exited";
+		if (probingSince !== undefined)
+			return performance.now() - probingSince > VIEW_PROBE_TIMEOUT_MS
+				? "hung"
+				: undefined;
+		probingSince = performance.now();
+		void view
+			.probe()
+			.catch((err: unknown) =>
+				say(`warning: could not probe the masking view: ${err}`),
+			)
+			.finally(() => {
+				probingSince = undefined;
+			});
+		return undefined;
+	}
+
+	return async () => {
+		if (failure === undefined) {
+			const found = await failed();
+			if (found === undefined) return;
+			say(VIEW_STOP_REASONS[found]);
+			await writeStopReason(sandbox, VIEW_STOP_REASONS[found]);
+			failure = found;
+		}
+		if (!abandoned) {
+			await abandonView(view, failure).then(
+				() => {
+					abandoned = true;
+				},
+				(err: unknown) =>
+					say(`warning: could not take the masking view down: ${err}`),
+			);
+		}
+		await stopVm().catch((err: unknown) =>
+			say(`warning: could not stop the VM: ${err}`),
+		);
+	};
 }
 
 /**
@@ -499,7 +664,7 @@ export async function runInside(
 		return code;
 	}
 
-	const port = await sshPort(instance);
+	const port = await lima.sshPort(instance);
 	const control = socatListen(paths.control, `TCP:127.0.0.1:${port}`);
 	await writeAtomic(paths.ready, `${port}\n`);
 
@@ -507,21 +672,4 @@ export async function runInside(
 	control.kill("SIGKILL");
 	egress.kill("SIGKILL");
 	return 0;
-}
-
-/** Reassigned on every `limactl start`, so it is read after the VM is up. */
-async function sshPort(instance: string): Promise<number> {
-	const { code, stdout, stderr } = await capture("limactl", [
-		"list",
-		"--format",
-		"{{.SSHLocalPort}}",
-		instance,
-	]);
-	const port = Number(stdout.trim());
-	if (code !== 0 || !Number.isInteger(port) || port <= 0) {
-		throw new Error(
-			`cannot read the ssh port of ${instance}: ${stderr.trim()}`,
-		);
-	}
-	return port;
 }

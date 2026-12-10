@@ -1,8 +1,16 @@
+import { constants } from "node:fs";
+import { access } from "node:fs/promises";
 import { defineCommand } from "citty";
 import { limaHome } from "../config.ts";
+import { exists } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
+import {
+	fuseviewName,
+	fuseviewPath,
+	releaseUnavailable,
+} from "../share/build.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -133,6 +141,92 @@ async function checkSocat(): Promise<Check> {
 			};
 }
 
+/**
+ * macOS has no view yet, so a masked project refuses to start there whatever
+ * is installed.
+ */
+async function checkMasking(): Promise<Check[]> {
+	if (process.platform === "darwin") {
+		return [
+			{
+				status: "warn",
+				label: "masked",
+				detail:
+					"not supported on macOS yet; a project with `masked` will not start",
+			},
+		];
+	}
+	return [await checkFuseview(), await checkDevFuse(), await checkFusermount()];
+}
+
+const FOR_MASKED = "only a project with `masked` needs it";
+
+/**
+ * Which `fuseview` a masked start will use, in the order it looks: the one in
+ * the data directory, the release for this version, a build with the `go` on
+ * PATH. Warnings, not failures: a project with no `masked` entries never needs
+ * one.
+ */
+async function checkFuseview(): Promise<Check> {
+	const name = fuseviewName();
+	const path = fuseviewPath(name);
+	if (await exists(path)) {
+		return { status: "ok", label: "fuseview", detail: `at ${path}` };
+	}
+	const unavailable = await releaseUnavailable(name);
+	if (unavailable === undefined) {
+		return {
+			status: "ok",
+			label: "fuseview",
+			detail: `downloads the ${name} release on first use`,
+		};
+	}
+	return checkGo(unavailable);
+}
+
+async function checkGo(unavailable: string): Promise<Check> {
+	const path = await which("go");
+	return path
+		? {
+				status: "ok",
+				label: "fuseview",
+				detail: `${unavailable}; builds from filter/ on first use, with the \`go\` at ${path}`,
+			}
+		: {
+				status: "warn",
+				label: "fuseview",
+				detail: `${unavailable}, and no \`go\` on PATH to build it; install Go (${FOR_MASKED})`,
+			};
+}
+
+async function checkDevFuse(): Promise<Check> {
+	try {
+		await access("/dev/fuse", constants.R_OK | constants.W_OK);
+		return {
+			status: "ok",
+			label: "/dev/fuse",
+			detail: "readable and writable",
+		};
+	} catch {
+		return {
+			status: "warn",
+			label: "/dev/fuse",
+			detail: `missing, or this user cannot open it (${FOR_MASKED})`,
+		};
+	}
+}
+
+async function checkFusermount(): Promise<Check> {
+	const path = await which("fusermount3");
+	return path
+		? { status: "ok", label: "fusermount3", detail: `at ${path}` }
+		: {
+				status: "warn",
+				label: "fusermount3",
+				detail: `not on PATH; install fuse3 (${FOR_MASKED})`,
+			};
+}
+
 async function checkInstances(): Promise<Check> {
 	let names: string[];
 	try {
@@ -167,6 +261,7 @@ export default defineCommand({
 			await checkLimaHomeFs(),
 			await checkBwrap(),
 			await checkSocat(),
+			...(await checkMasking()),
 			await checkInstances(),
 		];
 

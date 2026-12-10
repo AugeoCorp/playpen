@@ -1,4 +1,7 @@
-import { exists } from "../fs.ts";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { limaHome } from "../config.ts";
+import { exists, writeAtomic } from "../fs.ts";
 import { fencePaths } from "../network/fence.ts";
 import { unixConnectAddress } from "../network/socat.ts";
 import {
@@ -105,6 +108,71 @@ export async function clone(source: string, target: string): Promise<void> {
 }
 
 /**
+ * The instance's own lima.yaml, which it boots from, or undefined when there is
+ * none to read.
+ */
+export async function readConfig(name: string): Promise<string | undefined> {
+	return readFile(configPath(name), "utf8").catch(() => undefined);
+}
+
+/**
+ * The port Lima forwards to the guest's ssh, reassigned on every start, so
+ * read once the instance is up. From the `ssh.config` Lima (2.2.0) writes on
+ * each start rather than `limactl list`, which stats every mount's location
+ * and so fails on a dead masking view and blocks on a hung one.
+ */
+export async function sshPort(name: string): Promise<number> {
+	const path = join(limaHome(), name, "ssh.config");
+	const config = await readFile(path, "utf8");
+	const port = Number(/^\s*Port (\d+)$/m.exec(config)?.[1]);
+	if (!Number.isInteger(port) || port <= 0) {
+		throw new Error(`cannot read the ssh port of ${name}: no Port in ${path}`);
+	}
+	return port;
+}
+
+/** Takes effect when the instance next boots; Lima refuses a running one. */
+export async function setMemory(name: string, gib: number): Promise<void> {
+	assertOurs("edit", name);
+	mustSucceed(
+		"limactl edit",
+		await capture(LIMACTL, ["edit", "--tty=false", `--memory=${gib}`, name]),
+	);
+}
+
+/**
+ * Replaces the one match of `pattern` in a stopped instance's lima.yaml, which
+ * Lima reads when it boots. `limactl edit` cannot express playpen's mounts: its
+ * mount flags put every directory at its own path in the guest, and `--set`
+ * would need the paths interpolated into a yq expression, since Lima's yq has
+ * env operations disabled. Replaced whole, so a reader holding the file never
+ * sees it half-written. `pattern` must be global, since `matchAll` throws on
+ * one that is not.
+ */
+export async function rewriteConfig(
+	name: string,
+	pattern: RegExp,
+	replacement: string,
+	what: string,
+): Promise<void> {
+	assertOurs("edit", name);
+	const path = configPath(name);
+	const yaml = await readFile(path, "utf8");
+	const found = [...yaml.matchAll(pattern)].length;
+	if (found !== 1) {
+		throw new Error(`${path} has ${found} ${what}, expected 1`);
+	}
+	await writeAtomic(
+		path,
+		yaml.replace(pattern, () => replacement),
+	);
+}
+
+function configPath(name: string): string {
+	return join(limaHome(), name, "lima.yaml");
+}
+
+/**
  * Checked here rather than trusting callers to have gone through
  * `instanceName()`: these operations destroy VMs, so the check belongs at the
  * dangerous boundary.
@@ -192,6 +260,10 @@ async function shellEnv(name: string): Promise<NodeJS.ProcessEnv> {
  * Run a script inside a guest, with its stdout captured as bytes so a tar can
  * travel this way. Here rather than at each call site so `limactl` and its
  * argument shape stay in this file.
+ *
+ * From `/`: without a workdir, Lima matches the host's cwd against every
+ * mount, resolving each location on the host, and may `cd` into a share; a
+ * hung masking view blocks either.
  */
 export async function runScript(
 	name: string,
@@ -209,7 +281,7 @@ export async function runScript(
 		: ["bash", "-c", script, ...params];
 	return captureBuffer(
 		LIMACTL,
-		["shell", name, ...shell],
+		["shell", "--workdir=/", name, ...shell],
 		{ env: await shellEnv(name) },
 		opts.input,
 	);
@@ -241,4 +313,8 @@ export async function shellInput(
 
 export function isRunning(instance: Instance | null): boolean {
 	return instance?.status === "Running";
+}
+
+export function isStopped(instance: Instance): boolean {
+	return instance.status === "Stopped";
 }
