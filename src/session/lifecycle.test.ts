@@ -1706,6 +1706,23 @@ test("a running sandbox needs the variable again, and is left as it was without 
 	assert.deepEqual(calls, []);
 });
 
+test("a sandbox with secrets kept on an older image warns that their hosts may fail its certificate checks", async (t) => {
+	setEnv(t, { TEST_TOKEN: TOKEN });
+	const { sb, run } = await sandboxFor(t, ONE_SECRET);
+	await stoppedSharing(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
+	answer = false;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.ok(
+		lines.includes(
+			"warning: this sandbox was made from an older image, so requests to the hosts in `network.secrets` may fail with a certificate error until it is rebuilt",
+		),
+		lines.join("\n"),
+	);
+});
+
 const PROFILE = "export TEST_TOKEN=playpen-secret-test-token\n";
 
 test("the guest gets each secret's placeholder in its login profile, and never the value", async (t) => {
