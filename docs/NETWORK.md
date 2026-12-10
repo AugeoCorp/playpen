@@ -394,7 +394,18 @@ to a file, an argument list or a log. A helper takes its values only when it is
 spawned, but every such command is refused when a variable is unset or empty,
 whether or not it finds a helper running: one rule, and nothing to look up
 first. A value Node would refuse to put in a header (a newline, a character past
-U+00FF) is refused the same way. Nothing intercepts yet.
+U+00FF) is refused the same way.
+
+The guest gets a placeholder per name, `playpen-secret-` and the name in lower
+case with `-` for `_` (`placeholderFor`). It is fixed, not random: it is not a
+secret, and a fixed one still works in a process or a saved `.npmrc` that
+outlives the helper. Every command that brings the sandbox up writes them to
+`/etc/profile.d/playpen-secrets.sh` as root, with the content on stdin, so a
+name dropped from the config leaves the guest. Only login shells read it, and
+`limactl shell` always starts one (`$SHELL -l`), so `run`, `shell`, `claude` and
+`setup` all see it. When one of those commands finds a helper running, it names
+each configured secret that helper was not spawned with, since those wait for
+the next `stop` and `start`. Nothing intercepts yet.
 
 ## What it does not contain
 
