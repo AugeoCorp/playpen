@@ -18,8 +18,10 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
-import { liveView, prepareView } from "../share/platform.ts";
+import { liveView, prepareView, unmountView } from "../share/platform.ts";
 import {
+	clearStopReason,
+	readStopReason,
 	sharesViewAsProject,
 	viewPaths,
 	writeViewRequest,
@@ -605,6 +607,8 @@ async function warnUnboundPorts(sb: Sandbox): Promise<void> {
 }
 
 export async function ensureRunning(sb: Sandbox): Promise<Running> {
+	await sayWhyStopped(sb);
+	await clearStopReason(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 
 	let rebuilding = false;
@@ -628,9 +632,11 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
-			// Before the share moves, so a view that cannot be built leaves the
-			// instance as it was rather than half-edited.
-			if (template.masks.length > 0) await prepareView();
+			// Before the VM is touched, as for a new sandbox below, so a view that
+			// cannot be built leaves the instance as it was. Only for a boot: a
+			// start that attaches to a running VM runs nothing new.
+			if (!lima.isRunning(existing) && template.masks.length > 0)
+				await prepareView();
 			await moveProjectShare(sb, existing, template.masks);
 			await checkMasksInView(sb, existing, template.masks);
 			if (!lima.isRunning(existing)) await history.makeHostDir(sb.sandbox);
@@ -713,6 +719,14 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	return { created: true, setupOk, setup: current.setup };
 }
 
+/** Says why the network helper stopped the VM, and whether it did. */
+async function sayWhyStopped(sb: Sandbox): Promise<boolean> {
+	const reason = await readStopReason(sb.sandbox);
+	if (reason === undefined) return false;
+	console.error(reason);
+	return true;
+}
+
 /**
  * Masks failed, so the paths setup would write to are still the host's. Running
  * an install now would replace the host's contents with the guest's build of
@@ -763,7 +777,10 @@ export async function attached<T>(
 	try {
 		return await fn(running);
 	} finally {
-		await release(sb, owner, stopAfter);
+		// The helper stopping the VM is what ended this session, and a graceful
+		// stop racing its force stop waits minutes for an exit Lima never logs.
+		const helperStopped = await sayWhyStopped(sb);
+		await release(sb, owner, stopAfter && !helperStopped);
 	}
 }
 
@@ -788,11 +805,13 @@ async function release(
 }
 
 export async function stop(sb: Sandbox): Promise<void> {
+	await unmountView(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 	if (existing && lima.isRunning(existing)) await lima.stop(sb.instance);
 }
 
 export async function destroy(sb: Sandbox): Promise<void> {
+	await unmountView(sb.sandbox);
 	const existing = await lima.get(sb.instance);
 	if (existing) {
 		if (lima.isRunning(existing)) await lima.stop(sb.instance, true);
@@ -801,5 +820,6 @@ export async function destroy(sb: Sandbox): Promise<void> {
 	// Its helper stops it once the VM is gone; this covers a helper that was
 	// killed first.
 	await (await liveView(sb.sandbox))?.stop();
+	await clearStopReason(sb.sandbox);
 	await store.remove(sb.sandbox);
 }

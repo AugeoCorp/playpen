@@ -260,6 +260,10 @@ async function shellEnv(name: string): Promise<NodeJS.ProcessEnv> {
  * Run a script inside a guest, with its stdout captured as bytes so a tar can
  * travel this way. Here rather than at each call site so `limactl` and its
  * argument shape stay in this file.
+ *
+ * From `/`: without a workdir, Lima matches the host's cwd against every
+ * mount, resolving each location on the host, and may `cd` into a share; a
+ * hung masking view blocks either.
  */
 export async function runScript(
 	name: string,
@@ -277,7 +281,7 @@ export async function runScript(
 		: ["bash", "-c", script, ...params];
 	return captureBuffer(
 		LIMACTL,
-		["shell", name, ...shell],
+		["shell", "--workdir=/", name, ...shell],
 		{ env: await shellEnv(name) },
 		opts.input,
 	);
