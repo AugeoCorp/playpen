@@ -1,0 +1,90 @@
+name: Release fuseview
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "filter/**"
+      # Holds FUSEVIEW_VERSION, the release's name, and the recipe.
+      - "src/share/build.ts"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: fuseview-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # A manual run from another branch must not publish its filter/.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: "package.json"
+
+      # The same name playpen looks for, from the same code: FUSEVIEW_VERSION.
+      - name: Name the release
+        id: name
+        run: |
+          name=$(node --input-type=module -e 'const { fuseviewName } = await import("./src/share/build.ts"); console.log(fuseviewName());')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: "filter/go.mod"
+          cache: false
+
+      # The same recipe as a build on a host: compileFuseview() builds
+      # FUSEVIEW_RECIPE.
+      - name: Build fuseview for linux/amd64
+        env:
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir dist
+          node --input-type=module -e 'const { compileFuseview } = await import("./src/share/build.ts"); process.exitCode = await compileFuseview(process.argv[1]);' "$PWD/dist/fuseview-linux-amd64"
+          cd dist && sha256sum fuseview-linux-amd64 > SHA256SUMS
+
+      # A release is never replaced. One already published for this version
+      # passes only if this build gives the same bytes: any other means filter/
+      # or the recipe changed without a bump.
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          if ! gh release view "$NAME" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            exit 0
+          fi
+          echo "released=true" >> "$GITHUB_OUTPUT"
+          gh release download "$NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir released
+          if ! cmp released/SHA256SUMS dist/SHA256SUMS; then
+            echo "::error::$NAME is released with other bytes ($(cat released/SHA256SUMS)) than this build ($(cat dist/SHA256SUMS)): bump FUSEVIEW_VERSION in src/share/build.ts"
+            exit 1
+          fi
+          echo "$NAME is released with the same bytes; nothing to publish"
+
+      - name: Publish the release
+        if: steps.existing.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          gh release create "$NAME" dist/fuseview-linux-amd64 dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$NAME" \
+            --notes "The masking view built from filter/ at $GITHUB_SHA, for linux/amd64."
