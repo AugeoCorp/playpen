@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import {
-	chmod,
-	mkdir,
-	readdir,
-	readFile,
-	rename,
-	writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { type TempDataHome, tempDataHome } from "../testing/tempdatahome.ts";
-import { buildFuseview, fuseviewBinary, sourceHash } from "./build.ts";
+import {
+	buildFuseview,
+	FUSEVIEW_VERSION,
+	fuseviewBinary,
+	fuseviewName,
+} from "./build.ts";
+
+const FILTER = new URL("../../filter", import.meta.url).pathname;
 
 /**
  * A `go` that records each build and writes the `-o` file, or, when the test
@@ -18,7 +18,7 @@ import { buildFuseview, fuseviewBinary, sourceHash } from "./build.ts";
  * or the network.
  */
 const FAKE_GO = `#!/bin/sh
-echo "$PWD $*" >> "$FAKE_GO_LOG"
+echo "$PWD CGO_ENABLED=$CGO_ENABLED $*" >> "$FAKE_GO_LOG"
 echo "GOWORK=$GOWORK GOFLAGS=$GOFLAGS" > "$FAKE_GO_LOG.env"
 while [ "$1" != -o ]; do shift; done
 if [ "$FAKE_GO_FAILS" = 1 ]; then echo partial > "$2"; exit 1; fi
@@ -80,28 +80,22 @@ describe("build", () => {
 				binary = await fuseviewBinary();
 			});
 
-			it("builds fuseview into the data directory, named for its source", async () => {
-				const hash = await sourceHash(
-					new URL("../../filter", import.meta.url).pathname,
-				);
-				assert.equal(binary, join(binDir(), `fuseview-${hash}`));
+			it("builds fuseview into the data directory, named for its version", async () => {
+				assert.equal(binary, join(binDir(), `fuseview-v${FUSEVIEW_VERSION}`));
 				assert.equal(await readFile(binary, "utf8"), "built\n");
 			});
 
-			it("builds from filter/, with the go on PATH, without a VCS stamp or local paths", async () => {
-				const filter = new URL("../../filter", import.meta.url).pathname;
-				const [cwd, ...args] = (await readFile(builds, "utf8"))
-					.trim()
-					.split(" ");
-				assert.equal(cwd, filter);
-				assert.deepEqual(args, [
-					"build",
-					"-trimpath",
-					"-buildvcs=false",
-					"-o",
-					`${binary}.${process.pid}.tmp`,
-					"./cmd/fuseview",
-				]);
+			it("builds from filter/, with the go on PATH", async () => {
+				const [cwd] = (await readFile(builds, "utf8")).split(" ");
+				assert.equal(cwd, FILTER);
+			});
+
+			it("builds statically, without build paths or a VCS stamp", async () => {
+				const build = (await readFile(builds, "utf8")).trim();
+				assert.match(
+					build,
+					/ CGO_ENABLED=0 build -trimpath -buildvcs=false -ldflags=-s -w -o \S+ \.\/cmd\/fuseview$/,
+				);
 			});
 		});
 
@@ -130,7 +124,7 @@ describe("build", () => {
 			});
 		});
 
-		describe("when the source was built before", () => {
+		describe("when this version was built before", () => {
 			beforeEach(async () => {
 				await buildFuseview();
 			});
@@ -178,35 +172,9 @@ describe("build", () => {
 		});
 	});
 
-	describe("sourceHash()", () => {
-		let source: string;
-		let before: string;
-
-		beforeEach(async () => {
-			source = join(root, "source");
-			await mkdir(join(source, "cmd"), { recursive: true });
-			await writeFile(join(source, "go.mod"), "module m\n");
-			await writeFile(join(source, "cmd", "main.go"), "package main\n");
-			before = await sourceHash(source);
-		});
-
-		it("is the same for the same files", async () => {
-			assert.equal(await sourceHash(source), before);
-		});
-
-		it("changes when a file's contents change", async () => {
-			await writeFile(join(source, "cmd", "main.go"), "package main\n\n");
-			assert.notEqual(await sourceHash(source), before);
-		});
-
-		it("changes when a file is renamed", async () => {
-			await rename(join(source, "cmd", "main.go"), join(source, "cmd", "m.go"));
-			assert.notEqual(await sourceHash(source), before);
-		});
-
-		it("changes when a file is added", async () => {
-			await writeFile(join(source, "go.sum"), "");
-			assert.notEqual(await sourceHash(source), before);
+	describe("fuseviewName()", () => {
+		it("names the binary by version", () => {
+			assert.match(fuseviewName(), /^fuseview-v[0-9]+$/);
 		});
 	});
 });

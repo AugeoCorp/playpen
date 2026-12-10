@@ -18,6 +18,7 @@ import {
 	type Policy,
 } from "../network/policy.ts";
 import { confirm } from "../prompt.ts";
+import { FUSEVIEW_VERSION } from "../share/build.ts";
 import { liveView, prepareView, unmountView } from "../share/platform.ts";
 import {
 	clearStopReason,
@@ -375,7 +376,8 @@ async function applyMasks(
  * booted: the guest would read its masked paths. One already running keeps
  * going, since it keeps the share it booted with until it restarts, as does
  * one whose view masks other paths, since the view's masks are fixed while it
- * runs; both take the config at their next start.
+ * runs; both take the config at their next start. So does one whose view is
+ * another `FUSEVIEW_VERSION`: it still masks.
  */
 async function checkMasksInView(
 	sb: Sandbox,
@@ -400,10 +402,17 @@ async function checkMasksInView(
 	}
 	if (!running) return;
 	const view = await liveView(sb.sandbox);
-	if (view === undefined || sameSet(view.masked, masks)) return;
-	console.error(
-		`\`masked\` changed; the running sandbox takes it after: playpen stop && playpen start`,
-	);
+	if (view === undefined) return;
+	if (!sameSet(view.masked, masks)) {
+		console.error(
+			`\`masked\` changed; the running sandbox takes it after: playpen stop && playpen start`,
+		);
+	}
+	if (view.version !== FUSEVIEW_VERSION) {
+		console.error(
+			"warning: this sandbox runs another version of the masking view; `playpen stop && playpen start` to pick up this one",
+		);
+	}
 }
 
 /**
