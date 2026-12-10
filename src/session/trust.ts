@@ -3,8 +3,14 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { trustDir } from "../config.ts";
 import { confirm } from "../prompt.ts";
-import { type ConfigGraph, readConfigGraph } from "./configgraph.ts";
+import {
+	type ConfigGraph,
+	type GraphFile,
+	readConfigGraph,
+	sha256,
+} from "./configgraph.ts";
 import { assertSandboxName } from "./identity.ts";
+import { markChanges } from "./linediff.ts";
 import {
 	type ConfigResult,
 	findConfigFile,
@@ -54,13 +60,18 @@ function snapshotDir(sandbox: string): string {
 	return join(trustDir(), sandbox);
 }
 
-async function readRecord(sandbox: string): Promise<TrustRecord | null> {
+/** `"unusable"` when a record is there but cannot be read or parsed. */
+async function readRecord(
+	sandbox: string,
+): Promise<TrustRecord | "unusable" | undefined> {
 	try {
 		return trustRecord.parse(
 			JSON.parse(await readFile(recordPath(sandbox), "utf8")),
 		);
-	} catch {
-		return null;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? undefined
+			: "unusable";
 	}
 }
 
@@ -103,48 +114,115 @@ async function snapshot(sandbox: string, graph: ConfigGraph): Promise<string> {
 	return join(dir, graph.entry);
 }
 
-function preview(
-	graph: ConfigGraph,
-	approved: Record<string, string> | undefined,
-): string {
-	const out: string[] = [];
-	for (const f of graph.files) {
-		const before = approved?.[f.rel];
-		const status =
-			before === undefined
-				? "new"
-				: before === f.hash
-					? "unchanged"
-					: "changed";
-		out.push(`  ── ${f.rel} (${status})`);
-		if (status === "unchanged") continue;
-		for (const line of f.contents.replace(/\n$/, "").split("\n"))
-			out.push(`  │ ${line}`);
-	}
-	return out.join("\n");
+/**
+ * What a terminal acts on or draws as nothing: controls other than tab, format
+ * characters such as bidi overrides, the line separators and default-ignorable
+ * code points. Several are legal in a JavaScript name, so `false` followed by
+ * one is a name and not the keyword.
+ */
+const UNSHOWABLE =
+	/(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
+export function escapeUnshowable(text: string): string {
+	return text.replace(
+		UNSHOWABLE,
+		(character) => `\\u{${character.codePointAt(0)?.toString(16)}}`,
+	);
 }
 
-export interface TrustedConfig extends ConfigResult {
-	state: TrustState;
-	/** False when a config exists but was not executed, so masks are missing. */
-	loaded: boolean;
+const ESCAPES_WARNING =
+	"  warning: invisible or control characters are shown above as escapes like \\u{1b}";
+
+type ShownFile =
+	| GraphFile
+	| { rel: string; contents?: undefined; hash?: undefined };
+
+/** Names and contents come from a directory the guest can write. */
+async function preview(
+	sandbox: string,
+	files: readonly ShownFile[],
+	approved: Record<string, string> | undefined,
+): Promise<string> {
+	const sections = await Promise.all(
+		files.map(async (file) => {
+			const approvedHash = approved?.[file.rel];
+			const marked =
+				approvedHash === file.hash
+					? []
+					: await markedLines(sandbox, file, approvedHash);
+			const status =
+				approvedHash === undefined
+					? "new"
+					: approvedHash === file.hash
+						? "unchanged"
+						: marked.length > 0 && marked.every((line) => line.startsWith("  "))
+							? "changed only in line endings"
+							: "changed";
+			return [
+				`  ── ${file.rel} (${status})`,
+				...marked.map((line) => `  │ ${line}`),
+			];
+		}),
+	);
+	const lines = sections.flat();
+	const shown = lines.map(escapeUnshowable);
+	return (
+		shown.some((line, index) => line !== lines[index])
+			? [...shown, "", ESCAPES_WARNING]
+			: shown
+	).join("\n");
+}
+
+/**
+ * Marked against the approved copy. Unchanged lines are shown too: an edit can
+ * change what a line far from it does, such as closing a template literal that
+ * held it. The approved copy is in `trust/`, which no guest mounts. Without one
+ * that matches its approved hash every line is `+`, so a line that starts with
+ * `-` cannot pass for a removed one.
+ */
+async function markedLines(
+	sandbox: string,
+	file: ShownFile,
+	approvedHash: string | undefined,
+): Promise<string[]> {
+	const approved = await readFile(
+		join(snapshotDir(sandbox), file.rel),
+		"utf8",
+	).catch(() => undefined);
+	return markChanges(
+		approved !== undefined && sha256(approved) === approvedHash
+			? linesOf(approved)
+			: [],
+		file.contents === undefined ? [] : linesOf(file.contents),
+	);
+}
+
+/**
+ * Escaping a line terminator does not stop it ending a line for the parser, so
+ * a line also ends on screen wherever JavaScript ends one (ECMA-262,
+ * LineTerminator). A lone `\r`, U+2028 or U+2029 stays on the line it ends, to
+ * be escaped there.
+ */
+function linesOf(contents: string): string[] {
+	return contents
+		.split(/(?<=\n|\r(?!\n)|\u2028|\u2029)/)
+		.map((line) => line.replace(/\r?\n$/, ""));
 }
 
 /**
  * Load the project config, but only after its import graph has been approved.
  *
- * Fails closed in both directions that matter: without a TTY there is nobody to
- * ask, so the config is not executed; and declining leaves the sandbox unmasked
- * rather than aborting, because masks are a performance feature and losing them
- * is a degraded run, not a broken one.
+ * Without a TTY there is nobody to ask, so the config is not executed, and
+ * declining does the same; `error` says which. An approved config that is gone
+ * is asked about the same way, and approving its removal forgets the approval.
  */
 export async function loadTrustedConfig(
 	projectDir: string,
 	sandbox: string,
-): Promise<TrustedConfig> {
+): Promise<ConfigResult> {
 	const legacyIgnore = await hasLegacyIgnore(projectDir);
 	const name = await findConfigFile(projectDir);
-	const skipped = (state: TrustState, error?: string): TrustedConfig => ({
+	const skipped = (error?: string): ConfigResult => ({
 		masked: [],
 		mounts: [],
 		setup: [],
@@ -154,35 +232,56 @@ export async function loadTrustedConfig(
 		rejectedSetup: [],
 		rejectedNetwork: [],
 		legacyIgnore,
-		state,
-		loaded: false,
 		...(error === undefined ? {} : { error }),
 	});
 
-	if (name === null) return skipped("absent");
+	const record = await readRecord(sandbox);
+	if (name === null) {
+		if (record === undefined) return skipped();
+		// An unusable record still says something was approved, but not what.
+		const gone = record === "unusable" ? "config" : record.file;
+		if (!process.stdin.isTTY)
+			return skipped(
+				`the approved ${gone} is gone, and approval needs a terminal; run playpen start in one first`,
+			);
+		console.error("");
+		console.error(`the ${gone} approved for this sandbox is gone.`);
+		console.error(
+			`  a process inside the sandbox can delete it; without it, none of its settings apply.`,
+		);
+		if (record !== "unusable") {
+			console.error("");
+			console.error(
+				await preview(sandbox, [{ rel: record.file }], record.files),
+			);
+		}
+		console.error("");
+		if (!(await confirm(`  continue without the approved ${gone}? [y/N] `)))
+			return skipped(
+				`the approved ${gone} is gone and continuing without it was declined; run playpen start again and approve it`,
+			);
+		await rm(recordPath(sandbox), { force: true });
+		return skipped();
+	}
 
 	let graph: ConfigGraph;
 	try {
 		graph = await readConfigGraph(projectDir, name);
 	} catch (err) {
 		return skipped(
-			"unpinned",
-			err instanceof Error ? err.message : String(err),
+			`${name} not loaded (${err instanceof Error ? err.message : String(err)})`,
 		);
 	}
 
-	const record = await readRecord(sandbox);
-	const pinned = record?.file === name ? record.hash : null;
-	const state = decideTrust(pinned, graph.hash);
+	const approved =
+		record !== "unusable" && record?.file === name ? record : undefined;
+	const state = decideTrust(approved?.hash ?? null, graph.hash);
 
 	if (state !== "trusted") {
 		if (!process.stdin.isTTY) {
-			console.error(
-				`warning: ${name} is ${state === "changed" ? "changed since you approved it" : "not yet approved"}, and there is no terminal to ask.`,
+			return skipped(
+				`${name} ${state === "changed" ? "has changed since you approved it" : "is not yet approved"}, and approval needs a terminal; run playpen start in one first`,
 			);
-			console.error(`  not executing it; this sandbox will run unmasked.`);
-			console.error(`  approve it with an interactive: playpen start`);
-			return skipped(state);
 		}
 
 		const count = graph.files.length;
@@ -214,19 +313,24 @@ export async function loadTrustedConfig(
 			`  ${count === 1 ? "1 file" : `${count} files`} will be executed:`,
 		);
 		console.error("");
-		console.error(preview(graph, pinned === null ? undefined : record?.files));
+		console.error(await preview(sandbox, graph.files, approved?.files));
 		console.error("");
 
 		const ok = await confirm(`  execute ${name} on the host? [y/N] `);
-		if (!ok) {
-			console.error(`  declined; continuing unmasked.`);
-			return skipped(state);
-		}
+		if (!ok)
+			return skipped(
+				`approving ${name} was declined; run playpen start again and approve it`,
+			);
 		await pinConfig(sandbox, graph);
 	}
 
 	const entry = await snapshot(sandbox, graph);
-	return { ...(await importConfig(entry)), legacyIgnore, state, loaded: true };
+	const { error, ...loaded } = await importConfig(entry);
+	return {
+		...loaded,
+		legacyIgnore,
+		...(error === undefined ? {} : { error: `${name} not loaded (${error})` }),
+	};
 }
 
 const mountRecord = z.object({ paths: z.array(z.string()) });
@@ -253,7 +357,7 @@ export async function pinMounts(
  * before. Separate from approving the config: that decides whether the file
  * runs, and only running it says which paths it names.
  *
- * Fails closed like the config: no terminal, or a no, leaves the path out.
+ * Fails closed: no terminal, or a no, leaves the path out and the start goes on.
  * The record is rewritten to what is approved now, so a path dropped from the
  * config and named again later is asked about again.
  */
@@ -272,19 +376,21 @@ export async function approveMounts(
 
 	const approved: string[] = [];
 	for (const dir of paths) {
+		// A resolved path can carry a symlink target the guest wrote.
+		const shown = escapeUnshowable(dir);
 		if (before.includes(dir)) {
 			approved.push(dir);
 			continue;
 		}
 		if (!process.stdin.isTTY) {
 			console.error(
-				`warning: not mounting ${dir}: it is not yet approved, and there is no terminal to ask.`,
+				`warning: not mounting ${shown}: it is not yet approved, and there is no terminal to ask.`,
 			);
 			console.error(`  approve it with an interactive: playpen start`);
 			continue;
 		}
 		console.error("");
-		console.error(`this project asks to mount ${dir} read-only.`);
+		console.error(`this project asks to mount ${shown} read-only.`);
 		console.error(`  everything in it becomes readable by the sandbox.`);
 		if (await confirm(`  allow it? [y/N] `)) approved.push(dir);
 		else console.error(`  declined; not mounting it.`);
