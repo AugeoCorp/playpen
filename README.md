@@ -192,10 +192,13 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   body or URL gets it. A host that echoes `Authorization` back hands the value
   to the sandbox, so grant a secret only to hosts you would send it to anyway. A
   secret added or changed while the sandbox runs takes effect after
-  `playpen stop && playpen start`. Every sandbox trusts a certificate authority
-  made for this install, whose key stays on the host (`docs/NETWORK.md`,
-  "Secrets"); the first `start` after upgrading rebakes the base and offers each
-  sandbox a rebuild.
+  `playpen stop && playpen start`; one removed still applies on a connection
+  already open, until it closes. A host whose certificate comes from a private
+  or corporate authority gets a 502 unless `NODE_EXTRA_CA_CERTS` names that
+  authority when `playpen start` runs. Every sandbox trusts a certificate
+  authority made for this install, whose key stays on the host
+  (`docs/NETWORK.md`, "Secrets"); the first `start` after upgrading rebakes the
+  base and offers each sandbox a rebuild.
 - `mode: "log"` records what the sandbox reaches and blocks nothing on the
   internet side; your own machine's localhost stays closed in every mode. Use it
   to find the hosts a project needs, then list them; the default is `enforce`.
