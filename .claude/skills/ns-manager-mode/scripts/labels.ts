@@ -19,10 +19,20 @@ export const LABELS = {
 		color: "FCEFE5",
 		description: "Waiting on a decision from The Operator",
 	},
+	needsTesting: {
+		name: "🧪 needs testing",
+		color: "F3EEFC",
+		description: "Waiting on The Operator to try what the agents couldn't test",
+	},
 	blocked: {
 		name: "⛔ blocked",
 		color: "FFEDEC",
 		description: "Blocked on something outside this PR",
+	},
+	onHold: {
+		name: "⏸️ on hold",
+		color: "EEEEEE",
+		description: "Set aside for now; not blocked, just de-prioritized",
 	},
 	reviewRequested: {
 		name: "👀 review requested",
