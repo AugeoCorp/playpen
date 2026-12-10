@@ -12,8 +12,6 @@ export const PROFILE_SCRIPT = "cat > /etc/profile.d/playpen-secrets.sh";
 /**
  * Takes each granted variable's value out of `env`, every one before any is
  * checked, so no child spawned afterwards inherits it, even after a refusal.
- * Every command needs every variable, even when a helper is already running
- * with the values.
  */
 export function takeSecretValues(
 	grants: readonly SecretGrant[],
