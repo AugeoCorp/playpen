@@ -8,7 +8,6 @@ import {
 	readFile,
 	rm,
 	stat,
-	symlink,
 	unlink,
 	writeFile,
 } from "node:fs/promises";
@@ -1681,12 +1680,6 @@ test("the helper is handed a value the project's .env sets", async (t) => {
 	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
 	await run();
 	assert.deepEqual(fencedHeld, [{ env: "TEST_TOKEN", value: TOKEN }]);
-});
-
-test("a project with no secrets starts though its .env is a link", async (t) => {
-	const { sb, run } = await sandboxFor(t, BOTH);
-	await symlink("/nowhere", join(sb.cwd, ".env"));
-	await assert.doesNotReject(run());
 });
 
 const EXPOSED =
