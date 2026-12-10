@@ -27,10 +27,10 @@ export function pickBase(
 	return matches[0]?.name ?? null;
 }
 
-export async function findBase(hash?: string): Promise<string | null> {
+export async function findBase(): Promise<string | null> {
 	return pickBase(
 		(await lima.list()).map((i) => i.name),
-		hash ?? (await currentHash()),
+		await currentHash(),
 	);
 }
 

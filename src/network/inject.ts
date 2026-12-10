@@ -22,18 +22,22 @@ export function rewriteHeaders(
 		secrets.map((secret) => [placeholderFor(secret.env), secret]),
 	);
 	const injected = new Set<string>();
-	function swap(text: string): string {
+	function swap(text: string, write: (value: string) => string): string {
 		return text.replace(PLACEHOLDER, (placeholder) => {
 			const secret = values.get(placeholder);
 			if (secret === undefined) return placeholder;
 			injected.add(secret.env);
-			return secret.value;
+			return write(secret.value);
 		});
 	}
 	return {
 		headers: headers.map(([name, value]) =>
 			name.toLowerCase() === "authorization"
-				? [name, swapInBasic(value, swap) ?? swap(value)]
+				? [
+						name,
+						swapInBasic(value, (decoded) => swap(decoded, utf8Bytes)) ??
+							swap(value, (secretValue) => secretValue),
+					]
 				: [name, value],
 		),
 		injected: [...injected],
@@ -46,7 +50,7 @@ const BASIC = /^(basic +)(\S+)$/i;
 /**
  * git sends `Basic base64(user:token)`, so there the placeholder is only
  * visible decoded. Decoded as latin1 so every byte of the credentials survives
- * the round trip.
+ * the round trip; a value goes in as `utf8Bytes`.
  */
 function swapInBasic(
 	value: string,
@@ -58,4 +62,9 @@ function swapInBasic(
 	const swapped = swap(decoded);
 	if (swapped === decoded) return undefined;
 	return `${scheme}${Buffer.from(swapped, "latin1").toString("base64")}`;
+}
+
+/** A value as its UTF-8 bytes, one character each, which is what curl and git send inside `Basic`. */
+function utf8Bytes(value: string): string {
+	return Buffer.from(value, "utf8").toString("latin1");
 }

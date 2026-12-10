@@ -57,6 +57,14 @@ test("a byte in Basic credentials that is not UTF-8 comes back unchanged around 
 	assert.deepEqual(headers, [["Authorization", basic("caf\xe9:ghp_real")]]);
 });
 
+test("an accented value goes into Basic credentials as its UTF-8 bytes", () => {
+	const { headers } = rewriteHeaders(
+		[["Authorization", "Basic dXNlcjpwbGF5cGVuLXNlY3JldC1naC10b2tlbg=="]],
+		[{ env: "GH_TOKEN", value: "pässwort" }],
+	);
+	assert.deepEqual(headers, [["Authorization", "Basic dXNlcjpww6Rzc3dvcnQ="]]);
+});
+
 test("a placeholder in any header but Authorization goes out as it is, and nothing is listed", () => {
 	const sent: [string, string][] = [
 		["Host", "api.example"],
