@@ -47,6 +47,7 @@ import {
 	placeholderProfile,
 	readEnvFiles,
 	takeSecretValues,
+	warnExposedSecrets,
 } from "./secrets.ts";
 import * as store from "./store.ts";
 import { approveMounts, escapeUnshowable, loadTrustedConfig } from "./trust.ts";
@@ -242,11 +243,9 @@ async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
 	// Every command needs every variable, even when a helper is already running
 	// with the values.
-	const held = takeSecretValues(
-		network.secrets,
-		process.env,
-		await readEnvFiles(sb.cwd),
-	);
+	const envFiles = await readEnvFiles(sb.cwd, network.secrets, process.env);
+	const held = takeSecretValues(network.secrets, process.env, envFiles);
+	warnExposedSecrets(envFiles, masked);
 	return {
 		...(await renderFor(sb, masked.length > 0)),
 		memory,

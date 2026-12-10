@@ -8,6 +8,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	symlink,
 	unlink,
 	writeFile,
 } from "node:fs/promises";
@@ -1680,6 +1681,58 @@ test("the helper is handed a value the project's .env sets", async (t) => {
 	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
 	await run();
 	assert.deepEqual(fencedHeld, [{ env: "TEST_TOKEN", value: TOKEN }]);
+});
+
+test("a project with no secrets starts though its .env is a link", async (t) => {
+	const { sb, run } = await sandboxFor(t, BOTH);
+	await symlink("/nowhere", join(sb.cwd, ".env"));
+	await assert.doesNotReject(run());
+});
+
+const EXPOSED =
+	"warning: TEST_TOKEN is taken from .env, which the sandbox can read or override; mask both .env and .env.local to prevent that";
+
+test("a secret taken from a .env that is not masked is a warning", async (t) => {
+	const { sb, run } = await sandboxFor(t, ONE_SECRET);
+	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.ok(lines.includes(EXPOSED), lines.join("\n"));
+});
+
+test("a secret taken from a masked .env is a warning while .env.local is not masked, since the guest could write one over it", async (t) => {
+	const { sb, run } = await sandboxFor(
+		t,
+		'export default { masked: [".env"], network: { secrets: [{ env: "TEST_TOKEN", hosts: ["api.github.com"] }] } };',
+	);
+	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.ok(lines.includes(EXPOSED), lines.join("\n"));
+});
+
+test("a secret taken from .env is no warning when both env files are masked", async (t) => {
+	const { sb, run } = await sandboxFor(
+		t,
+		'export default { masked: [".env", ".env.local"], network: { secrets: [{ env: "TEST_TOKEN", hosts: ["api.github.com"] }] } };',
+	);
+	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.equal(lines.includes(EXPOSED), false, lines.join("\n"));
+});
+
+test("a secret taken from the environment is no warning, though an unmasked .env sets it too", async (t) => {
+	setEnv(t, { TEST_TOKEN: TOKEN });
+	const { sb, run } = await sandboxFor(t, ONE_SECRET);
+	await writeFile(join(sb.cwd, ".env"), `TEST_TOKEN=${TOKEN}\n`);
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.equal(lines.includes(EXPOSED), false, lines.join("\n"));
 });
 
 test("limactl never sees a secret's value", async (t) => {

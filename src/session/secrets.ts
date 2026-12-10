@@ -20,12 +20,12 @@ export const PROFILE_SCRIPT = "cat > /etc/profile.d/playpen-secrets.sh";
 export function takeSecretValues(
 	grants: readonly SecretGrant[],
 	env: NodeJS.ProcessEnv,
-	envFiles: NodeJS.Dict<string>,
+	envFiles: EnvFiles,
 ): HeldSecret[] {
 	const names = secretNames(grants);
 	const held = names.map((name) => ({
 		env: name,
-		value: env[name] || envFiles[name] || "",
+		value: env[name] || envFiles.get(name)?.value || "",
 	}));
 	names.forEach((name) => {
 		delete env[name];
@@ -45,22 +45,47 @@ export function takeSecretValues(
 }
 
 /** A later file wins: `.env.local` is this machine's own, `.env` is shared. */
-const ENV_FILES = [".env", ".env.local"];
+const ENV_FILES = [".env", ".env.local"] as const;
 
+type EnvFileName = (typeof ENV_FILES)[number];
+
+/** Each variable taken from an env file, and the file it was taken from. */
+export type EnvFiles = Map<string, { value: string; file: EnvFileName }>;
+
+/**
+ * The env files' values for the granted variables `env` leaves unset or
+ * empty. Neither file is opened when there are none.
+ */
 export async function readEnvFiles(
 	project: string,
-): Promise<NodeJS.Dict<string>> {
-	const parsed = await Promise.all(
-		ENV_FILES.map((name) => readEnvFile(join(project, name))),
+	grants: readonly SecretGrant[],
+	env: NodeJS.ProcessEnv,
+): Promise<EnvFiles> {
+	const unset = secretNames(grants).filter((name) => !env[name]);
+	const taken: EnvFiles = new Map();
+	if (unset.length === 0) return taken;
+	const read = await Promise.all(
+		ENV_FILES.map(async (file) => ({
+			file,
+			values: await readEnvFile(join(project, file)),
+		})),
 	);
-	return Object.assign({}, ...parsed);
+	read.forEach(({ file, values }) => {
+		unset.forEach((name) => {
+			const value = values[name];
+			if (value !== undefined) taken.set(name, { value, file });
+		});
+	});
+	return taken;
 }
 
 /**
  * The guest can write to the project directory, so only a regular file is
  * read: a link there could point this read at any file on the host. Opened
  * without following one, and without waiting on a fifo, then checked through
- * the handle so the file read is the file checked.
+ * the handle so the file read is the file checked. Anything else is skipped
+ * with a line saying so, which explains a refusal for a variable it might have
+ * held.
  */
 async function readEnvFile(path: string): Promise<NodeJS.Dict<string>> {
 	let handle: FileHandle;
@@ -72,21 +97,43 @@ async function readEnvFile(path: string): Promise<NodeJS.Dict<string>> {
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") return {};
-		if (code === "ELOOP") throw notRegularFile(path);
+		if (code === "ELOOP") return skip(path);
 		throw err;
 	}
 	try {
-		if (!(await handle.stat()).isFile()) throw notRegularFile(path);
+		if (!(await handle.stat()).isFile()) return skip(path);
 		return parseEnv(await handle.readFile("utf8"));
 	} finally {
 		await handle.close();
 	}
 }
 
-function notRegularFile(path: string): Error {
-	return new Error(
-		`${path} is not a regular file, so network.secrets will not read it`,
+function skip(path: string): NodeJS.Dict<string> {
+	console.error(
+		`warning: not reading ${path} for network.secrets: it is not a regular file`,
 	);
+	return {};
+}
+
+/**
+ * A value from an env file the guest can read is no secret from it, and one
+ * from `.env` is a value the guest can override by writing a `.env.local`, so
+ * the file and every file that wins over it must be masked. `masked` as the
+ * config writes it: both files sit at the project root.
+ */
+export function warnExposedSecrets(
+	envFiles: EnvFiles,
+	masked: readonly string[],
+): void {
+	envFiles.forEach((taken, name) => {
+		const exposed = ENV_FILES.slice(ENV_FILES.indexOf(taken.file)).some(
+			(file) => !masked.includes(file),
+		);
+		if (!exposed) return;
+		console.error(
+			`warning: ${name} is taken from ${taken.file}, which the sandbox can read or override; mask both .env and .env.local to prevent that`,
+		);
+	});
 }
 
 /**
