@@ -24,7 +24,7 @@
 	},
 	"dependencies": {
 		"citty": "^0.1.6",
-		"proxy-chain": "^3.0.1",
+		"proxy-chain": "^3.0.3",
 		"zod": "^4.6.5"
 	},
 	"devDependencies": {
