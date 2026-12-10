@@ -66,7 +66,7 @@ function createCa(): Ca {
 }
 
 /**
- * Both files, or undefined when the directory is not there yet. A key another user
+ * Both files, or undefined when the key is not there yet. A key another user
  * could read is refused rather than used.
  */
 async function readCa(): Promise<Ca | undefined> {
