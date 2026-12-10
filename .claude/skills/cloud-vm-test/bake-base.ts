@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { defaults, templatesDir } from "../../../src/config.ts";
 import { currentHash } from "../../../src/image/bake.ts";
-import { baseImage } from "../../../src/image/base.ts";
+import { loadBaseImage } from "../../../src/image/base.ts";
 import { renderBase, serialize } from "../../../src/image/render.ts";
 import { baseInstanceName } from "../../../src/session/identity.ts";
 
@@ -25,7 +25,7 @@ const interceptionCertificates = [
 if (interceptionCertificates.length === 0)
 	throw new Error(`no interception certificates in ${bundle}`);
 
-const rendered = renderBase(baseImage, defaults);
+const rendered = renderBase(await loadBaseImage(), defaults);
 const template = rendered.template as {
 	provision: unknown[];
 	env?: Record<string, string>;
@@ -50,7 +50,7 @@ template.provision.unshift({
 });
 
 const name = baseInstanceName(
-	currentHash(),
+	await currentHash(),
 	new Date().toISOString().slice(0, 10),
 );
 await mkdir(templatesDir(), { recursive: true });

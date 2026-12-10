@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaults, templatesDir } from "../config.ts";
 import { ensureBase, findBase } from "../image/bake.ts";
-import { baseImage } from "../image/base.ts";
+import { loadBaseImage } from "../image/base.ts";
 import {
 	maskScript,
 	type ProjectMount,
@@ -60,11 +60,11 @@ function templatePath(sb: Sandbox): string {
 	return join(templatesDir(), `${sb.sandbox}.yaml`);
 }
 
-function renderFor(
+async function renderFor(
 	sb: Sandbox,
 	viewed: boolean,
-): { yaml: string; hash: string } {
-	const rendered = render(baseImage, {
+): Promise<{ yaml: string; hash: string }> {
+	const rendered = render(await loadBaseImage(), {
 		...defaults,
 		mount: projectMount(sb, viewed),
 	});
@@ -227,7 +227,7 @@ interface Template {
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
 	return {
-		...renderFor(sb, masked.length > 0),
+		...(await renderFor(sb, masked.length > 0)),
 		memory,
 		masks: masked,
 		mounts,
@@ -431,16 +431,16 @@ async function changedTemplate(
 		return null;
 	}
 	if (current.yaml === previous) return null;
-	if (differsOnlyInShare(sb, current, previous)) return null;
+	if (await differsOnlyInShare(sb, current, previous)) return null;
 	return `the image or ${CONFIG_FILE} changed since this sandbox was created.`;
 }
 
-function differsOnlyInShare(
+async function differsOnlyInShare(
 	sb: Sandbox,
 	current: Template,
 	previous: string,
-): boolean {
-	return renderFor(sb, current.masks.length === 0).yaml === previous;
+): Promise<boolean> {
+	return (await renderFor(sb, current.masks.length === 0)).yaml === previous;
 }
 
 /**

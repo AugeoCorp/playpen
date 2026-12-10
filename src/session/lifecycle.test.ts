@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { mock, type TestContext, test } from "node:test";
-import { baseImage } from "../image/base.ts";
+import { loadBaseImage } from "../image/base.ts";
 import {
 	type ImageOptions,
 	imageHash,
@@ -144,7 +144,9 @@ mock.module("../lima/client.ts", {
 		isRunning: (i: { status: string } | null) => i?.status === "Running",
 		isStopped: (i: { status: string }) => i.status === "Stopped",
 		list: async () => [
-			{ name: baseInstanceName(imageHash(baseImage), "2026-09-16") },
+			{
+				name: baseInstanceName(imageHash(await loadBaseImage()), "2026-09-16"),
+			},
 		],
 		// The real one: it edits the file these tests read back.
 		rewriteConfig,
@@ -359,7 +361,7 @@ async function madeWith(
 ): Promise<void> {
 	const { defaults } = await import("../config.ts");
 	const { render, serialize } = await import("../image/render.ts");
-	const made = render(baseImage, { ...defaults, ...image, mount });
+	const made = render(await loadBaseImage(), { ...defaults, ...image, mount });
 	const dir = join(process.env.XDG_DATA_HOME ?? "", "playpen", "templates");
 	await mkdir(dir, { recursive: true });
 	await writeFile(
