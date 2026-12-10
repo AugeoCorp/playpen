@@ -291,10 +291,6 @@ const SECRET_ENV = "must be an environment variable name like GH_TOKEN";
  */
 const OWN_VARIABLES = ["PATH", "HOME", "XDG_DATA_HOME", "LIMA_HOME"];
 
-function isOwnVariable(name: string): boolean {
-	return OWN_VARIABLES.includes(name) || name.startsWith("PLAYPEN_");
-}
-
 /**
  * A secret is injected into an HTTP header for a named host, so an address or a
  * port has nothing to match. `parseSecretHost` in network/policy.ts decides,
@@ -316,7 +312,7 @@ const secretEntry = z.strictObject(
 		env: z
 			.string({ error: SECRET_ENV })
 			.refine(isEnvName, { error: SECRET_ENV })
-			.refine((name) => !isOwnVariable(name), {
+			.refine((name) => !OWN_VARIABLES.includes(name), {
 				error: (issue) =>
 					`is ${String(issue.input)}, which playpen itself uses, so it cannot be a secret`,
 			}),

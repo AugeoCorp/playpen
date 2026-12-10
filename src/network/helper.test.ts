@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { tempDataHome } from "../testing/tempdatahome.ts";
 import { sleep } from "../time.ts";
 import { cliPath, fencePaths, writePolicy } from "./fence.ts";
 import { portsScript, unboundIn } from "./helper.ts";
@@ -162,28 +163,15 @@ test("a helper whose stdin is not a list of secrets stops, and logs none of it",
 
 /** A data directory holding a policy for `api-abc123`, for this test only. */
 async function sandboxWithPolicy(t: TestContext): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "playpen-helper-"));
-	const before = {
-		XDG_DATA_HOME: process.env.XDG_DATA_HOME,
-		LIMA_HOME: process.env.LIMA_HOME,
-	};
-	process.env.XDG_DATA_HOME = join(root, "data");
-	process.env.LIMA_HOME = join(root, "lima");
-	t.after(async () => {
-		// Assigning undefined would leave the string "undefined" behind.
-		Object.entries(before).forEach(([name, value]) => {
-			if (value === undefined) delete process.env[name];
-			else process.env[name] = value;
-		});
-		await rm(root, { recursive: true, force: true });
-	});
+	const home = await tempDataHome();
+	t.after(() => home.remove());
 	await writePolicy("api-abc123", {
 		allow: [],
 		mode: "enforce",
 		ports: [],
 		secrets: [{ env: "GH_TOKEN", hosts: ["api.github.com"] }],
 	});
-	return root;
+	return home.root;
 }
 
 /**
@@ -220,7 +208,11 @@ test("a helper records the names of its secrets in helper.json, and no value", {
 		process.execPath,
 		[cliPath(), "__net-helper", "api-abc123", "playpen-api-abc123"],
 		{
-			env: { ...process.env, PATH: await idlePath(root) },
+			env: {
+				...process.env,
+				PATH: await idlePath(root),
+				LIMA_HOME: join(root, "lima"),
+			},
 			stdio: ["pipe", "ignore", "ignore"],
 		},
 	);

@@ -1027,6 +1027,15 @@ test("a sandbox whose read-only mounts are unchanged is not offered a rebuild", 
 	assert.deepEqual(asked, []);
 });
 
+test("a project inside Lima's home is refused before its config is offered for approval", async (t) => {
+	const { sb, run } = await sandboxFor(t, undefined, "lima/project");
+	await writeFile(join(sb.cwd, "playpen.config.js"), BOTH, "utf8");
+	withTerminal(t, true);
+	answer = true;
+	await assert.rejects(run(), /refusing to mount .*: it is inside .*lima/);
+	assert.deepEqual(asked, []);
+});
+
 test("a clone's lima.yaml is replaced whole, so a reader holding it never sees it half-written", async (t) => {
 	const { sb, run } = await sandboxFor(t, BOTH);
 	await run();
