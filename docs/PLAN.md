@@ -262,13 +262,12 @@ rather than being skipped or trimmed.
       network helper mounts the view before the VM boots, adopts it on a
       reattach, and stops it once the VM is gone; `start` names the masks in
       `share.json` whenever the project has any, as it asks for a policy in
-      `policy.json`. `start` builds `fuseview` from `filter/` on first use,
-      before it spawns the helper, with the `go` on PATH, into
-      `<data>/share/bin/fuseview-v<N>`; only a start that boots the VM builds
-      it, before it stops or edits anything, and one that attaches to a VM
-      running on its view builds nothing. The view's record holds the
-      `FUSEVIEW_VERSION` it runs; a start that attaches to a VM whose view is
-      another version warns and attaches. A record from before versions were
+      `policy.json`. `start` fetches or builds `fuseview` on first use, before
+      it spawns the helper, into `<data>/share/bin/fuseview-v<N>`; only a start
+      that boots the VM gets it, before it stops or edits anything, and one that
+      attaches to a VM running on its view gets nothing. The view's record holds
+      the `FUSEVIEW_VERSION` it runs; a start that attaches to a VM whose view
+      is another version warns and attaches. A record from before versions were
       kept reads as no view, so such a start says nothing of it. A project with
       no masks shares the project directly, as before.
 - [x] Gaining the first mask or losing the last moves the project share in a
@@ -290,8 +289,15 @@ rather than being skipped or trimmed.
       from Lima's `ssh.config`. `fenceStatus` matches qemu the same way, so a
       pid recycled to another instance's qemu is not taken for this one.
 - [x] Supervision: see `docs/NETWORK.md`.
-- [ ] A release of `fuseview` built in CI that playpen fetches, so a host needs
-      no Go.
+- [x] A release of `fuseview` built in CI that playpen fetches, so a linux/amd64
+      host needs no Go: how it is named, fetched, checked and published is in
+      `src/share/build.ts` and `.github/workflows/fuseview.yml`. A branch that
+      bumps the version builds it locally until `main` releases it; after
+      editing `filter/` again on that branch, delete the local build to rebuild
+      it. We trust this repo's releases, which means Actions and anyone with
+      write access: the checksum catches a corrupted download, not a compromised
+      repo.
+- [ ] A linux/arm64 release.
 
 What the rule means:
 

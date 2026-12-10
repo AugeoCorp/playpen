@@ -6,7 +6,11 @@ import { exists } from "../fs.ts";
 import * as lima from "../lima/client.ts";
 import { isPlaypenInstance } from "../session/identity.ts";
 import { capture, which } from "../sh.ts";
-import { fuseviewName, fuseviewPath } from "../share/build.ts";
+import {
+	fuseviewName,
+	fuseviewPath,
+	releaseUnavailable,
+} from "../share/build.ts";
 
 type Status = "ok" | "warn" | "fail";
 
@@ -159,8 +163,9 @@ const FOR_MASKED = "only a project with `masked` needs it";
 
 /**
  * Which `fuseview` a masked start will use, in the order it looks: the one in
- * the data directory, a build with the `go` on PATH. Warnings, not failures: a
- * project with no `masked` entries never needs one.
+ * the data directory, the release for this version, a build with the `go` on
+ * PATH. Warnings, not failures: a project with no `masked` entries never needs
+ * one.
  */
 async function checkFuseview(): Promise<Check> {
 	const name = fuseviewName();
@@ -168,21 +173,29 @@ async function checkFuseview(): Promise<Check> {
 	if (await exists(path)) {
 		return { status: "ok", label: "fuseview", detail: `at ${path}` };
 	}
-	return checkGo();
+	const unavailable = await releaseUnavailable(name);
+	if (unavailable === undefined) {
+		return {
+			status: "ok",
+			label: "fuseview",
+			detail: `downloads the ${name} release on first use`,
+		};
+	}
+	return checkGo(unavailable);
 }
 
-async function checkGo(): Promise<Check> {
+async function checkGo(unavailable: string): Promise<Check> {
 	const path = await which("go");
 	return path
 		? {
 				status: "ok",
 				label: "fuseview",
-				detail: `builds from filter/ on first use, with the \`go\` at ${path}`,
+				detail: `${unavailable}; builds from filter/ on first use, with the \`go\` at ${path}`,
 			}
 		: {
 				status: "warn",
 				label: "fuseview",
-				detail: `not on this host, and no \`go\` on PATH to build it; install Go (${FOR_MASKED})`,
+				detail: `${unavailable}, and no \`go\` on PATH to build it; install Go (${FOR_MASKED})`,
 			};
 }
 
