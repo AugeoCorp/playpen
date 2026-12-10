@@ -387,18 +387,23 @@ The values travel one way. Every command that brings the sandbox up takes each
 named variable out of its own environment as it reads it (`takeSecretValues`),
 so nothing it spawns afterwards inherits one, and writes them as JSON to the
 stdin of any helper it spawns. A variable unset or empty there is read from the
-project's `.env.local`, then its `.env` (`readEnvFiles`). They are parsed with
-Node's `util.parseEnv`, never run, and only the named variables are taken. The
-guest can write to the project directory, so each file is opened without
-following a link and read only if it is a regular file; anything else refuses
-the start. A value in either file sits in the mount, where the guest can read
-it, so for that value the placeholder protects nothing. The helper keeps them in
-memory and records only their names in `helper.json`. Nothing writes a value to
-a file, an argument list or a log. A helper takes its values only when it is
-spawned, but every such command is refused when a variable is unset or empty,
-whether or not it finds a helper running: one rule, and nothing to look up
-first. A value Node would refuse to put in a header (a newline, a character past
-U+00FF) is refused the same way.
+project's `.env.local`, then its `.env` (`readEnvFiles`); when none is, neither
+file is opened. They are parsed with Node's `util.parseEnv`, never run, and only
+the named variables are taken. The guest can write to the project directory, so
+each file is opened without following a link and without waiting on a fifo, and
+read only if it is a regular file; anything else is skipped with a line naming
+it, which explains the refusal of a variable it might have held. A file that is
+not `masked` sits in the mount, where the guest can read it, so for its values
+the placeholder protects nothing, and a value from `.env` is one the guest can
+override by writing a `.env.local` unless that is masked too. So mask both files
+when secrets live in them: each command warns, per variable, about a value taken
+from a file the guest can read or override, comparing the `masked` entries as
+written. The helper keeps them in memory and records only their names in
+`helper.json`. Nothing writes a value to a file, an argument list or a log. A
+helper takes its values only when it is spawned, but every such command is
+refused when a variable is unset or empty, whether or not it finds a helper
+running: one rule, and nothing to look up first. A value Node would refuse to
+put in a header (a newline, a character past U+00FF) is refused the same way.
 
 The guest gets a placeholder per name, `playpen-secret-` and the name in lower
 case with `-` for `_` (`placeholderFor`). It is fixed, not random: it is not a

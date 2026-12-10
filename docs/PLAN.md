@@ -33,9 +33,10 @@ once; a sandbox then clones from it and boots in 10s. Restart ~20s.
   guest's curl, Node, Python (urllib and requests), gh, git and npm all accept
   the interceptor's certificates; that was run on Linux without KVM, not on
   macOS.
-- A secret read from the project's `.env` or `.env.local` is in the mount, so
-  the guest can read the value there and the placeholder protects nothing for
-  it. Only a value from the user's environment stays out of the guest.
+- A secret read from a project's `.env` or `.env.local` that is not `masked` is
+  in the mount, so the guest can read the value there and the placeholder
+  protects nothing for it; one from `.env` can be overridden by a `.env.local`
+  the guest writes unless that is masked too. `start` warns of either.
 - A secret's host gets no protocol upgrades: the interceptor relays HTTP/1.1
   requests only, so a WebSocket that carries the placeholder does not open
   (`docs/NETWORK.md`, "Secrets").
