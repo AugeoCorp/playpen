@@ -53,7 +53,7 @@ export default defineCommand({
 				const mount =
 					typeof args.mount === "string" ? args.mount : process.cwd();
 				const rendered = render(await loadBaseImage(), {
-					mount,
+					mount: { location: mount },
 					cpus: defaults.cpus,
 					memory: defaults.memory,
 					disk: defaults.disk,

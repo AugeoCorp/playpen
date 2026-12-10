@@ -21,7 +21,9 @@ state label at a time, in any order; setting one swaps out the old one.
 | `🚧 working`          | `working`          | yes       | `F6F8FA` |
 | `🔍 self review`      | `self-review`      | yes       | `F6F8FA` |
 | `🤔 needs decision`   | `needs-decision`   | yes       | `FCEFE5` |
+| `🧪 needs testing`    | `needs-testing`    | yes       | `F3EEFC` |
 | `⛔ blocked`          | `blocked`          | unchanged | `FFEDEC` |
+| `⏸️ on hold`          | `on-hold`          | unchanged | `EEEEEE` |
 | `👀 review requested` | `review-requested` | no        | `E8F4FE` |
 
 ```bash
