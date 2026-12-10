@@ -239,6 +239,8 @@ interface Template {
 /** Loads the project config, so it is read once per command and reused. */
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
+	// Every command needs every variable, even when a helper is already running
+	// with the values.
 	const held = takeSecretValues(network.secrets, process.env);
 	return {
 		...(await renderFor(sb, masked.length > 0)),
@@ -696,8 +698,8 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	}
 
 	if (guard.warning) console.error(`warning: ${guard.warning}`);
-	// Before the old sandbox goes, for the same reason: a view that cannot be
-	// built, or a host that has none, would leave nothing to start.
+	// Before the old sandbox goes: a view that cannot be built, or a host that
+	// has none, would leave nothing to start.
 	if (template.masks.length > 0) await prepareView();
 
 	if (rebuilding) await destroy(sb);

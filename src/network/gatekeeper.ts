@@ -19,8 +19,8 @@ export interface Gatekeeper {
 /**
  * A verdict on a request, or a line from inside a tunnel the interceptor
  * holds: a refused TLS server name, request target or method (`deny`), a value
- * put into a request (`inject`, naming the variable and never the value), or
- * an upstream failure (`error`).
+ * put into a request (`inject`, naming the variable and never the value), or a
+ * handshake or relay that failed (`error`).
  */
 export interface LogEntry {
 	time: string;
@@ -169,10 +169,10 @@ function lookupReachable(
 
 /** Starts the CONNECT-gating proxy. Every outbound guest connection arrives
  * here as an HTTP CONNECT; `policy` decides whether it is piped through or
- * handed to `intercept`, refused with a 403 before any upstream socket opens, or (in `"log"` mode)
- * piped through and recorded as what would have been refused. A request for
- * `PROBE_HOST` is refused the same way, and its log line is what tells the
- * helper the guest's route reaches here at all. */
+ * handed to `intercept`, refused with a 403 before any upstream socket opens,
+ * or (in `"log"` mode) piped through and recorded as what would have been
+ * refused. A request for `PROBE_HOST` is refused the same way, and its log
+ * line is what tells the helper the guest's route reaches here at all. */
 export async function startGatekeeper(
 	opts: StartGatekeeperOptions,
 ): Promise<Gatekeeper> {
