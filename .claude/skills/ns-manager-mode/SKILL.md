@@ -25,12 +25,29 @@ codemod can't regenerate.
   reads the tree to know what's waiting on whom. `approved` is The Operator's
   alone. `self review` means the manager or an agent is still working on the
   PR; once the reviews are done and nothing is left for the manager, it moves
-  to `review requested` even while CI runs, and back to `working` if CI fails.
+  to `review requested` even while CI runs, or to `needs testing` when the
+  agents couldn't test something themselves (the PR's "Checked" section names
+  what). Either way it goes back to `working` if CI fails. `on hold` means set
+  aside for now: not blocked, just de-prioritized. The manager sets it, and
+  takes a PR off it, only on The Operator's word, and doesn't work a PR that's
+  on hold.
 - **Stack sections stay current.** Whenever a PR is opened, retargeted or
   merged, refresh each open PR's Stack section with `pr-describe`.
 - **A fresh reviewer before `review requested`.** A different agent reviews
   every PR and drafts description fixes for the manager to post. It starts right
   away; open questions go in its brief as things to report, not change.
+- **Size each agent's model and effort to its job.** Higher effort can reason
+  its way into more than the job needs.
+- **Quiet by default.** A wake earns a message only when it changes what
+  The Operator should do or know: a PR reaches `review requested` or
+  `needs testing`, a decision is needed, a failure the manager can't route to
+  the agent already on it, or an agent's report that carries findings or
+  judgement calls. Green CI,
+  subscription confirmations, echoes of the manager's own actions, and
+  conflicts or red CI on a branch an agent is still working are handled and
+  left unsaid. An agent's work is reported once, when its job finishes, not
+  push by push. An open question is asked once, and again only when
+  The Operator next writes.
 - **QA means regressions.** Anything also on production is reported separately
   as pre-existing.
 - **One worktree per branch,** at `.claude/worktrees/<branch>` with slashes as
@@ -57,8 +74,9 @@ keeping the scripts' rules.
   labels. A PR with no labels has no `labels` key. `issue_read` `get_labels`
   fails on PRs. Refuse a closed or merged PR.
 - **Draft next,** with `update_pull_request` `draft`: true for `working`,
-  `self review` and `needs decision`, false for `review requested`, untouched
-  for `blocked`. Both directions work.
+  `self review`, `needs decision` and `needs testing`, false for
+  `review requested`, untouched for `blocked` and `on hold`. Both directions
+  work.
 - **Labels last.** `issue_write` `update` with `labels` replaces the whole list,
   so write it complete: every non-state label kept, the one new state label,
   `🥞 stacked` when the base isn't `main`, `👣️ feature` (U+FE0F after the
@@ -82,3 +100,4 @@ keeping the scripts' rules.
   without changes loses it, so relaunch rather than resume.
 
 @.claude/extensions/skills/ns-manager-mode/BRIEFS.md
+@.claude/extensions/skills/ns-manager-mode/SKILL.md
