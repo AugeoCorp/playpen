@@ -57,7 +57,7 @@ function createCa(): Ca {
 }
 
 /**
- * Both files, or undefined when the directory is not there yet. A key another user
+ * Both files, or undefined when the key is not there yet. A key another user
  * could read is refused rather than used.
  */
 async function readCa(): Promise<Ca | undefined> {
@@ -75,14 +75,7 @@ async function readCa(): Promise<Ca | undefined> {
 			`${keyPath} is readable by other users (mode ${(mode & 0o777).toString(8)}); run chmod 600 on it, or delete the ca directory to start over`,
 		);
 	}
-	const certPath = join(caDir(), CERT_FILE);
-	const certPem = await readFile(certPath, "utf8").catch((cause: unknown) => {
-		throw new Error(
-			`${certPath} cannot be read, though its key is there; delete the ca directory to start over`,
-			{ cause },
-		);
-	});
-	return { keyPem, certPem };
+	return { keyPem, certPem: await readFile(join(caDir(), CERT_FILE), "utf8") };
 }
 
 /**

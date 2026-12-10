@@ -240,6 +240,8 @@ interface Template {
 /** Loads the project config, so it is read once per command and reused. */
 async function renderTemplate(sb: Sandbox): Promise<Template> {
 	const { memory, masked, mounts, setup, network } = await loadConfig(sb);
+	// Every command needs every variable, even when a helper is already running
+	// with the values.
 	const held = takeSecretValues(
 		network.secrets,
 		process.env,
@@ -660,8 +662,9 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 
 	let rebuilding = false;
 	if (existing) {
+		const changedImage = await changedTemplate(sb, template);
 		const reason =
-			(await changedTemplate(sb, template)) ??
+			changedImage ??
 			(await changedMounts(sb, template)) ??
 			(await outdatedBase(sb));
 		rebuilding = reason !== null && (await confirmRebuild(sb, reason));
@@ -677,6 +680,11 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			// The CA is part of the image, so an older guest may not trust it.
+			if (changedImage !== null && template.network.secrets.length > 0)
+				console.error(
+					"warning: this sandbox was made from an older image, so requests to the hosts in `network.secrets` may fail with a certificate error until it is rebuilt",
+				);
 			// Before the VM is touched, as for a new sandbox below, so a view that
 			// cannot be built leaves the instance as it was. Only for a boot: a
 			// start that attaches to a running VM runs nothing new.
@@ -701,8 +709,8 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 	}
 
 	if (guard.warning) console.error(`warning: ${guard.warning}`);
-	// Before the old sandbox goes, for the same reason: a view that cannot be
-	// built, or a host that has none, would leave nothing to start.
+	// Before the old sandbox goes: a view that cannot be built, or a host that
+	// has none, would leave nothing to start.
 	if (template.masks.length > 0) await prepareView();
 
 	if (rebuilding) await destroy(sb);

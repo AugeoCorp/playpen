@@ -677,12 +677,18 @@ test("each request on a kept-alive tunnel gets the value, and logs the variable 
 				verdict: "allow",
 				reason: 'matches allow entry "api.example"',
 			},
-			...[1, 2].map(() => ({
+			{
 				host: "api.example",
 				port: 443,
 				verdict: "inject",
 				reason: "GH_TOKEN in Authorization",
-			})),
+			},
+			{
+				host: "api.example",
+				port: 443,
+				verdict: "inject",
+				reason: "GH_TOKEN in Authorization",
+			},
 		],
 	);
 });

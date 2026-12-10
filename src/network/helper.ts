@@ -197,6 +197,11 @@ export async function runHelper(
 	const reattach = state !== "stopped";
 	if (reattach) say(`${instance} is already fenced; reattaching`);
 
+	// The CA `playpen start` baked into the guest's image; the key is read here
+	// and goes no further. Before the view, so a CA that cannot be read leaves
+	// no view to stop.
+	const ca = await ensureCa();
+
 	let view: View | undefined;
 	try {
 		view = await viewForBoot(sandbox, instance, request, reattach);
@@ -217,11 +222,9 @@ export async function runHelper(
 	const gatekeeper = await startGatekeeper({
 		policy: () => policy,
 		log,
-		// The CA `playpen start` baked into the guest's image; the key is read
-		// here and goes no further.
 		intercept: interceptor({
 			held,
-			contextFor: leafMinter(await ensureCa()),
+			contextFor: leafMinter(ca),
 			log,
 		}),
 	});

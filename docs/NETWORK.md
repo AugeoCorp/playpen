@@ -383,31 +383,33 @@ created in a staging directory and published with one rename, so two first runs
 at once share one CA. It has no name constraints: the hosts differ per project
 and change over time, while the CA is one per install.
 
-The values travel one way. `playpen start` takes each named variable out of its
-own environment as it reads it (`takeSecretValues`), so nothing it spawns
-afterwards inherits one, and writes them as JSON to the stdin of the helper it
-spawns. A variable unset or empty there is read from the project's `.env.local`,
-then its `.env` (`readEnvFiles`). They are parsed with Node's `util.parseEnv`,
-never run, and only the named variables are taken. The guest can write to the
-project directory, so each file is opened without following a link and read only
-if it is a regular file; anything else refuses the start. A value in either file
-sits in the mount, where the guest can read it, so for that value the
-placeholder protects nothing. The helper keeps them in memory and records only
-their names in `helper.json`. Nothing writes a value to a file, an argument list
-or a log. A helper takes its values only when it is spawned, but every command
-that brings the sandbox up is refused when a variable is unset or empty, whether
-or not it finds a helper running: one rule, and nothing to look up first. A
-value Node would refuse to put in a header (a newline, a character past U+00FF)
-is refused at `start` too.
+The values travel one way. Every command that brings the sandbox up takes each
+named variable out of its own environment as it reads it (`takeSecretValues`),
+so nothing it spawns afterwards inherits one, and writes them as JSON to the
+stdin of any helper it spawns. A variable unset or empty there is read from the
+project's `.env.local`, then its `.env` (`readEnvFiles`). They are parsed with
+Node's `util.parseEnv`, never run, and only the named variables are taken. The
+guest can write to the project directory, so each file is opened without
+following a link and read only if it is a regular file; anything else refuses
+the start. A value in either file sits in the mount, where the guest can read
+it, so for that value the placeholder protects nothing. The helper keeps them in
+memory and records only their names in `helper.json`. Nothing writes a value to
+a file, an argument list or a log. A helper takes its values only when it is
+spawned, but every such command is refused when a variable is unset or empty,
+whether or not it finds a helper running: one rule, and nothing to look up
+first. A value Node would refuse to put in a header (a newline, a character past
+U+00FF) is refused the same way.
 
 The guest gets a placeholder per name, `playpen-secret-` and the name in lower
 case with `-` for `_` (`placeholderFor`). It is fixed, not random: it is not a
 secret, and a fixed one still works in a process or a saved `.npmrc` that
-outlives the helper. Every `start` writes them to
+outlives the helper. Every command that brings the sandbox up writes them to
 `/etc/profile.d/playpen-secrets.sh` as root, with the content on stdin, so a
-name dropped from the config leaves the guest; only login shells read it. When
-`start` finds a helper running, it names each configured secret that helper was
-not spawned with, since those wait for the next `stop` and `start`.
+name dropped from the config leaves the guest. Only login shells read it, and
+`limactl shell` always starts one (`$SHELL -l`), so `run`, `shell`, `claude` and
+`setup` all see it. When one of those commands finds a helper running, it names
+each configured secret that helper was not spawned with, since those wait for
+the next `stop` and `start`.
 
 The swap happens in the helper (`src/network/intercept.ts`). An allowed
 `CONNECT` to port 443 of a host that a held secret's grant names exactly is not
@@ -415,8 +417,10 @@ piped: a server made for that one tunnel terminates TLS with a certificate for
 the host, minted from the CA (`src/network/leaf.ts`), and sends each request on
 to the same host over a fresh TLS connection, dialed through the lookup a piped
 tunnel would have used and verified against Node's CA list. Which tunnels are
-taken follows `policy.json` on every `CONNECT`. Everything else is piped as
-before: another port, a subdomain, plain HTTP, a host no held secret names.
+taken follows `policy.json` on every `CONNECT`, so a grant removed from the
+config stops new tunnels but keeps applying on one already open, until it
+closes. Everything else is piped as before: another port, a subdomain, plain
+HTTP, a host no held secret names.
 
 Inside a tunnel:
 
@@ -434,14 +438,18 @@ Inside a tunnel:
 - HTTP/1.1 only, and no protocol upgrades: an upgrade request reaches the host
   as a plain request, so a WebSocket to a secret's host does not open.
 - A host that cannot be dialed or verified gets nothing, and the guest a 502;
-  one that fails mid-answer resets the guest's connection.
+  one that fails mid-answer resets the guest's connection. Node's built-in CAs
+  verify the host, not the host machine's trust store, so a host signed by a
+  private or corporate CA gets a 502 unless `NODE_EXTRA_CA_CERTS` names that CA
+  in the environment `playpen start` runs in.
 
 `gatekeeper.log` gains three kinds of line from inside a tunnel: `inject`,
 naming the variable once the connection that carries the value is up; `deny` for
 a refusal above; and `error` for an upstream failure or a failed handshake from
 the guest. `ERR_SSL_TLSV1_ALERT_UNKNOWN_CA` there means a tool in the guest has
-a CA bundle of its own that lacks the install's CA. No line holds a value, a
-header or any part of a body.
+a CA bundle of its own that lacks the install's CA, or the sandbox was kept on
+an image from before the CA when its rebuild was declined, which `start` warns
+of. No line holds a value, a header or any part of a body.
 
 ## What it does not contain
 
