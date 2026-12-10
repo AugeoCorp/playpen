@@ -168,7 +168,7 @@ export interface LoadedConfig {
 	rejectedSetup: string[];
 	/** `network.allow` entries dropped by validation, verbatim. */
 	rejectedNetwork: string[];
-	/** Set when the file exists but could not be loaded. Masking is skipped. */
+	/** Why the config was not loaded, when it was not. */
 	error?: string;
 }
 
