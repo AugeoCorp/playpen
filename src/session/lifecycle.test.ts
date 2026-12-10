@@ -1401,7 +1401,7 @@ test("a secret's hosts are allowed without being listed, and the secret reaches 
 	});
 });
 
-test("each secret is reported by name and hosts, and its value stays out of the output, so a later injector cannot print it", async (t) => {
+test("each secret is reported by name and hosts, and its value stays out of the output", async (t) => {
 	setEnv(t, { TEST_TOKEN: "ghp_not-to-be-printed" });
 	const { run } = await sandboxFor(
 		t,
@@ -1412,7 +1412,7 @@ test("each secret is reported by name and hosts, and its value stays out of the 
 	const lines = said.mock.calls.map((c) => String(c.arguments[0]));
 	assert.ok(
 		lines.includes(
-			"naming TEST_TOKEN for api.github.com, github.com (not injected yet)",
+			"secret TEST_TOKEN for api.github.com, github.com: the guest holds a placeholder, swapped for the value in the Authorization header of HTTPS requests to them",
 		),
 		`expected a naming line, got:\n${lines.join("\n")}`,
 	);
@@ -1704,6 +1704,42 @@ test("a running sandbox needs the variable again, and is left as it was without 
 	delete process.env.TEST_TOKEN;
 	await assert.rejects(run(), /network\.secrets needs TEST_TOKEN/);
 	assert.deepEqual(calls, []);
+});
+
+const OLDER_IMAGE =
+	"warning: this sandbox was made from an older image, so requests to the hosts in `network.secrets` may fail with a certificate error until it is rebuilt";
+
+test("a sandbox with secrets kept on an older image warns that their hosts may fail its certificate checks", async (t) => {
+	setEnv(t, { TEST_TOKEN: TOKEN });
+	const { sb, run } = await sandboxFor(t, ONE_SECRET);
+	await stoppedSharing(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
+	answer = false;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.ok(lines.includes(OLDER_IMAGE), lines.join("\n"));
+});
+
+test("a sandbox with secrets on the current image gives no older-image warning", async (t) => {
+	setEnv(t, { TEST_TOKEN: TOKEN });
+	const { sb, run } = await sandboxFor(t, ONE_SECRET);
+	await stoppedSharing(sb, { location: sb.cwd });
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.equal(lines.includes(OLDER_IMAGE), false, lines.join("\n"));
+});
+
+test("a sandbox without secrets kept on an older image gives no older-image warning", async (t) => {
+	const { sb, run } = await sandboxFor(t, undefined);
+	await stoppedSharing(sb, { location: sb.cwd });
+	await madeWith(sb, { location: sb.cwd }, { disk: "30GiB" });
+	answer = false;
+	const said = t.mock.method(console, "error", () => {});
+	await run();
+	const lines = said.mock.calls.map((call) => String(call.arguments[0]));
+	assert.equal(lines.includes(OLDER_IMAGE), false, lines.join("\n"));
 });
 
 const PROFILE = "export TEST_TOKEN=playpen-secret-test-token\n";

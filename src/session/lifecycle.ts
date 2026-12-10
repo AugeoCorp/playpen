@@ -164,7 +164,9 @@ async function loadConfig(sb: Sandbox): Promise<{
 		);
 	}
 	for (const { env, hosts } of network.secrets) {
-		console.error(`naming ${env} for ${hosts.join(", ")} (not injected yet)`);
+		console.error(
+			`secret ${env} for ${hosts.join(", ")}: the guest holds a placeholder, swapped for the value in the Authorization header of HTTPS requests to them`,
+		);
 	}
 	const mounts = await grantMounts(sb, requested);
 	if (mounts.length > 0) {
@@ -655,8 +657,9 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 
 	let rebuilding = false;
 	if (existing) {
+		const changedImage = await changedTemplate(sb, template);
 		const reason =
-			(await changedTemplate(sb, template)) ??
+			changedImage ??
 			(await changedMounts(sb, template)) ??
 			(await outdatedBase(sb));
 		rebuilding = reason !== null && (await confirmRebuild(sb, reason));
@@ -672,6 +675,11 @@ export async function ensureRunning(sb: Sandbox): Promise<Running> {
 						`  stop it and start it again: playpen stop --force && playpen start`,
 				);
 			}
+			// The CA is part of the image, so an older guest may not trust it.
+			if (changedImage !== null && template.network.secrets.length > 0)
+				console.error(
+					"warning: this sandbox was made from an older image, so requests to the hosts in `network.secrets` may fail with a certificate error until it is rebuilt",
+				);
 			// Before the VM is touched, as for a new sandbox below, so a view that
 			// cannot be built leaves the instance as it was. Only for a boot: a
 			// start that attaches to a running VM runs nothing new.

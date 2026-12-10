@@ -18,6 +18,7 @@ import {
 	writeStopReason,
 } from "../share/view.ts";
 import { sleep } from "../time.ts";
+import { ensureCa } from "./ca.ts";
 import {
 	cliPath,
 	type FencePaths,
@@ -39,6 +40,8 @@ import {
 	type LogEntry,
 	startGatekeeper,
 } from "./gatekeeper.ts";
+import { interceptor } from "./intercept.ts";
+import { leafMinter } from "./leaf.ts";
 import {
 	DENY_HOST,
 	HOST_ALIAS,
@@ -194,6 +197,11 @@ export async function runHelper(
 	const reattach = state !== "stopped";
 	if (reattach) say(`${instance} is already fenced; reattaching`);
 
+	// The CA `playpen start` baked into the guest's image; the key is read here
+	// and goes no further. Before the view, so a CA that cannot be read leaves
+	// no view to stop.
+	const ca = await ensureCa();
+
 	let view: View | undefined;
 	try {
 		view = await viewForBoot(sandbox, instance, request, reattach);
@@ -210,9 +218,15 @@ export async function runHelper(
 				});
 
 	const logFrom = await sizeOrZero(paths.gatekeeperLog);
+	const log = jsonLineAppender(paths.gatekeeperLog);
 	const gatekeeper = await startGatekeeper({
 		policy: () => policy,
-		log: jsonLineAppender(paths.gatekeeperLog),
+		log,
+		intercept: interceptor({
+			held,
+			contextFor: leafMinter(ca),
+			log,
+		}),
 	});
 	say(`gatekeeper listening on 127.0.0.1:${gatekeeper.port}`);
 
