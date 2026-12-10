@@ -203,8 +203,9 @@ export default { masked: ["node_modules"], setup: ["npm ci"] };
   other scripts, such as a Cyrillic `а`, are not caught. Nor are right-to-left
   letters such as Hebrew or Arabic: a bidi-aware terminal can reorder text
   around them.
-- No terminal, no approval: the file is not executed, and you get neither masks
-  nor setup.
+- A config that is not approved, or fails to load, refuses the start: no
+  terminal to ask on, a "no" at the prompt and a broken file all stop it. An
+  approved config that is deleted is asked about like any other change.
 
 Reasoning in `docs/spec.md`.
 
