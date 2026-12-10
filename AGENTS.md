@@ -1,10 +1,10 @@
-<!-- BEGIN:nam-shub@8c22d0a -->
+<!-- BEGIN:namshub@f576c9d -->
 <!-- prettier-ignore-start -->
 
-# nam-shub
+# namshub
 
 The rules for every repo. This block is generated from `core.md` in
-`seanhealy/nam-shub` by the `ns-sync` skill and replaced whole on each
+`seanhealy/namshub` by the `ns-sync` skill and replaced whole on each
 update: change it there, never here. The rest of this file is specific to this
 repo.
 
@@ -116,7 +116,7 @@ Optimize only after it works and a measurement says it matters.
 - No em dashes, Title Case headings, straight quotes.
 
 <!-- prettier-ignore-end -->
-<!-- END:nam-shub -->
+<!-- END:namshub -->
 
 # Working in This Repo
 
@@ -143,13 +143,29 @@ runtime string, which `--rewriteRelativeImportExtensions` does not touch, so it
 still asks for `.ts` after compilation. Run that file on a Node with type
 stripping.
 
+Helpers shared between test files live in `src/testing/`, outside the
+`*.test.ts` glob.
+
 Anything touching a real VM is verified by hand with `playpen start`. In a
 Claude Code cloud container, the `cloud-vm-test` skill
 (`.claude/skills/cloud-vm-test/`) sets that up.
 
+## Review Findings
+
+A finding from a person, Copilot or an agent becomes work only when it shows
+normal use breaking or a break of the masking contract below. Check it against
+the code first. Everything else is answered once on its thread and resolved, or
+asked of The Operator; races that need precise timing, double failures and
+guesses about future changes are not work on their own.
+
+## Masking
+
+Masked paths are not in the mount: the guest can only read or write a file whose
+current path is inside the project and not masked. Nothing past that rule gets
+guarded.
+
 ## Do Not Relitigate
 
-- A mask is not a privacy control. Never call `masked` entries hidden.
 - Project config runs on the host only via `loadTrustedConfig` in
   `src/session/trust.ts`. It executes a snapshot of the approved import graph,
   never the project file. Approvals live outside the mount.

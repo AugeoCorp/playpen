@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { sshThroughControl } from "./client.ts";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import {
+	rewriteConfig,
+	runScript,
+	sshPort,
+	sshThroughControl,
+} from "./client.ts";
 
 /**
  * The value below is read by three parsers on its way to a socket: Lima splits
@@ -36,4 +51,106 @@ test("a comma or a colon is escaped, since socat splits addresses on both", () =
 		sshThroughControl("/data/a,b/c:d/control.sock"),
 		`ssh -o "ProxyCommand=socat - 'UNIX-CONNECT:/data/a\\\\,b/c\\\\:d/control.sock'"`,
 	);
+});
+
+/** A temporary LIMA_HOME, restored and removed after the test. */
+async function limaHomeFor(t: TestContext): Promise<string> {
+	const home = await mkdtemp(join(tmpdir(), "playpen-client-"));
+	const before = process.env.LIMA_HOME;
+	process.env.LIMA_HOME = home;
+	t.after(async () => {
+		if (before === undefined) delete process.env.LIMA_HOME;
+		else process.env.LIMA_HOME = before;
+		await rm(home, { recursive: true, force: true });
+	});
+	return home;
+}
+
+test("an instance playpen did not make has its lima.yaml left as it was", async (t) => {
+	const home = await limaHomeFor(t);
+	const path = join(home, "default", "lima.yaml");
+	await mkdir(join(home, "default"));
+	await writeFile(path, '{"mounts": []}\n', "utf8");
+	await assert.rejects(
+		rewriteConfig("default", /"mounts": \[\]/g, '"mounts": [{}]', "mounts"),
+		/refusing to edit "default": not a playpen instance/,
+	);
+	assert.equal(await readFile(path, "utf8"), '{"mounts": []}\n');
+});
+
+test("a lima.yaml with two matches is left as it was", async (t) => {
+	const home = await limaHomeFor(t);
+	const yaml = '{"mounts": [{"location": "/p"}, {"location": "/p"}]}\n';
+	const path = join(home, "playpen-project", "lima.yaml");
+	await mkdir(join(home, "playpen-project"));
+	await writeFile(path, yaml, "utf8");
+	await assert.rejects(
+		rewriteConfig(
+			"playpen-project",
+			/\{"location": "\/p"\}/g,
+			'{"location": "/q"}',
+			"project share to move",
+		),
+		/has 2 project share to move, expected 1/,
+	);
+	assert.equal(await readFile(path, "utf8"), yaml);
+});
+
+const INSTANCE = "playpen-api-ab12";
+
+test("the ssh port is read from the ssh.config Lima writes on start", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		[
+			"Host lima-playpen-api-ab12",
+			'  IdentityFile "/home/ana/.lima/_config/user"',
+			"  User ana",
+			"  Hostname 127.0.0.1",
+			"  Port 35265",
+			"",
+		].join("\n"),
+	);
+	assert.equal(await sshPort(INSTANCE), 35265);
+});
+
+test("an ssh.config with no port is refused, naming the file, rather than read as port 0", async (t) => {
+	const home = await limaHomeFor(t);
+	await mkdir(join(home, INSTANCE));
+	await writeFile(
+		join(home, INSTANCE, "ssh.config"),
+		"Host lima-playpen-api-ab12\n  Hostname 127.0.0.1\n",
+	);
+	await assert.rejects(
+		sshPort(INSTANCE),
+		/no Port in .*playpen-api-ab12\/ssh\.config/,
+	);
+});
+
+/**
+ * A `limactl` on PATH that runs `script` and logs its arguments, one call per
+ * line, to the file returned; PATH is restored after the test.
+ */
+async function fakeLimactl(t: TestContext, script: string): Promise<string> {
+	const bin = await mkdtemp(join(tmpdir(), "playpen-limactl-"));
+	const path = process.env.PATH;
+	t.after(async () => {
+		process.env.PATH = path;
+		await rm(bin, { recursive: true, force: true });
+	});
+	const log = join(bin, "limactl.log");
+	await writeFile(
+		join(bin, "limactl"),
+		`#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n${script}`,
+	);
+	await chmod(join(bin, "limactl"), 0o755);
+	process.env.PATH = `${bin}:${path}`;
+	return log;
+}
+
+test("a guest script runs from /, so Lima never resolves a share's location to pick a directory", async (t) => {
+	const log = await fakeLimactl(t, "");
+	await runScript("box", "true");
+	assert.match(await readFile(log, "utf8"), /^shell --workdir=\/ box /);
 });

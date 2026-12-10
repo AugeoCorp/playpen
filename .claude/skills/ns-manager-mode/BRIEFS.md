@@ -27,11 +27,16 @@ The agent knows only the brief and the repo. What it can't find there:
   judgement calls.
 
 A reviewer's brief opens with the standing question: what here doesn't need to
-exist? It also gets the PR's intent and decisions, fixes only mechanical
-defects, and drafts description changes to the scratchpad. A browser agent works
-in background tabs of The Operator's one window (`Target.createTarget` with
-`background: true`) and touches only its own tabs. Long research runs report at
-checkpoints.
+exist? It gets the contract, the code and the PR's intent and decisions, not
+the manager's list of suspects: anything the manager suspects is marked as an
+optional lead, and the reviewer builds its own threat model first. The point is
+fresh eyes, and a reviewer handed a hypothesis tends to confirm it: briefs that
+listed what to check got reviews thorough on the list and blind to sequences
+nobody named, and an outside reviewer then found the holes. The reviewer fixes
+only mechanical defects and drafts description changes to the scratchpad. A
+browser agent works in background tabs of The Operator's one window
+(`Target.createTarget` with `background: true`) and touches only its own tabs.
+Long research runs report at checkpoints.
 
 ## Rules to Paste
 
@@ -54,11 +59,13 @@ the agent can't miss them.
 - Never print env values.
 - Labels and draft state are the manager's. Don't post on GitHub unless this
   brief says to.
-- Report short: PR number, shas, what was checked, the judgement calls.
+- Report short: PR number, shas, what was checked, what you couldn't test,
+  the judgement calls.
 - Non-trivial work: send the plan first (what exists, does it need to exist,
   the smallest version). No code until The Operator has seen it.
 - Build only what this brief names. Anything extra, and any edge case you
   find, is a question for The Operator.
-- Reviewers: start with what here doesn't need to exist; fix only mechanical
-  defects; draft description changes to the scratchpad.
+- Reviewers: start with what here doesn't need to exist; build your own threat
+  model before any leads in this brief; fix only mechanical defects; draft
+  description changes to the scratchpad.
 ```
