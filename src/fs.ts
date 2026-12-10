@@ -51,11 +51,15 @@ export async function readAppended(
  * and delete a live lease. The fsync comes before the rename so that a crash
  * cannot rename in a file whose data never reached the disk.
  */
-export async function writeAtomic(path: string, data: string): Promise<void> {
+export async function writeAtomic(
+	path: string,
+	data: string | Uint8Array,
+	mode = 0o666,
+): Promise<void> {
 	const temp = `${path}.${process.pid}.tmp`;
-	const handle = await open(temp, "w");
+	const handle = await open(temp, "w", mode);
 	try {
-		await handle.writeFile(data, "utf8");
+		await handle.writeFile(data);
 		await handle.sync();
 	} finally {
 		await handle.close();

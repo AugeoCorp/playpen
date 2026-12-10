@@ -44,10 +44,19 @@ export function historyDir(): string {
 }
 
 /**
+ * One directory per sandbox with masks: the view Lima shares in place of the
+ * project, and what the network helper needs to run it. Built `fuseview`
+ * binaries are kept in `bin/`.
+ */
+export function shareDir(): string {
+	return join(dataDir(), "share");
+}
+
+/**
  * Approved config graphs and their snapshots. Under the data directory, never
- * the project: the sandbox mounts only the project and its own
- * `history/<sandbox>`, so nothing inside a guest can reach these and approve
- * its own config.
+ * the project: of the data directory the sandbox mounts only its own
+ * `history/<sandbox>` and its own masking view, which shows the project, so
+ * nothing inside a guest can reach these and approve its own config.
  */
 export function trustDir(): string {
 	return join(dataDir(), "trust");
